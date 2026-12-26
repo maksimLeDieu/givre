@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Assistant Givre
+GenericName=Assistant IA
+Comment=Pose une question, retrouve un fichier, cherche sur Internet
+Exec=assistant-givre
+Icon=org.givre.Assistant
+Terminal=false
+Categories=Utility;
+Keywords=ia;assistant;chat;chatbot;question;claude;recherche;fichier;givre;
+StartupNotify=true
+StartupWMClass=org.givre.Assistant

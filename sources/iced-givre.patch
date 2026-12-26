@@ -1,0 +1,26 @@
+diff --git a/winit/src/lib.rs b/winit/src/lib.rs
+index f08dad62..345235d0 100644
+--- a/winit/src/lib.rs
++++ b/winit/src/lib.rs
+@@ -1253,6 +1253,21 @@ async fn run_instance<P>(
+ 
+                 window.draw_preedit();
+ 
++                // Givre: a new size may have come in with the messages handled above.
++                // Without this, the picture is larger than its buffer and the program stops.
++                if window.surface_version != window.state.surface_version() {
++                    let size = window.state.physical_size();
++                    if size.width == 0 || size.height == 0 {
++                        continue;
++                    }
++                    current_compositor.configure_surface(
++                        &mut window.surface,
++                        size.width,
++                        size.height,
++                    );
++                    window.surface_version = window.state.surface_version();
++                }
++
+                 let present_span = debug::present(id);
+                 match current_compositor.present(
+                     &mut window.renderer,

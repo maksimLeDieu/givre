@@ -1,0 +1,25 @@
+[Desktop Entry]
+Type=Application
+Name=Centre Givre
+GenericName=État du PC et logiciels
+Comment=Vérifie ton PC, installe des logiciels et fais les mises à jour
+Exec=centre-givre
+Icon=org.givre.Centre
+Terminal=false
+Categories=System;
+Keywords=givre;pilotes;jeux;logiciels;installer;mise à jour;performances;pc;
+StartupNotify=true
+StartupWMClass=org.givre.Centre
+Actions=jeux;ia;maj;
+
+[Desktop Action jeux]
+Name=Jeux
+Exec=centre-givre --page jeux
+
+[Desktop Action ia]
+Name=Intelligence artificielle
+Exec=centre-givre --page ia
+
+[Desktop Action maj]
+Name=Mises à jour
+Exec=centre-givre --page maj

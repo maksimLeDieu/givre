@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Widgets
+GenericName=Widgets du bureau
+Comment=Ajoute une horloge, la météo, une note ou une photo sur ton bureau
+Exec=givre-widgets --galerie
+Icon=org.givre.Widgets
+Terminal=false
+Categories=Utility;
+Keywords=widget;bureau;horloge;météo;calendrier;note;photo;musique;performances;
+StartupNotify=false

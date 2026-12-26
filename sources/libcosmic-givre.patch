@@ -1,0 +1,20 @@
+diff --git a/src/theme/style/iced.rs b/src/theme/style/iced.rs
+index 8e1f831..debe71b 100644
+--- a/src/theme/style/iced.rs
++++ b/src/theme/style/iced.rs
+@@ -82,13 +82,13 @@ impl iced_button::Catalog for Theme {
+         let mut appearance = iced_button::Style {
+             border_radius: match class {
+                 Button::Link => corner_radii.radius_0.into(),
+-                Button::Card => corner_radii.radius_xs.into(),
++                Button::Card => corner_radii.radius_m.into(), // Givre: like the windows and the widgets
+                 _ => corner_radii.radius_xl.into(),
+             },
+             border: Border {
+                 radius: match class {
+                     Button::Link => corner_radii.radius_0.into(),
+-                    Button::Card => corner_radii.radius_xs.into(),
++                    Button::Card => corner_radii.radius_m.into(), // Givre: like the windows and the widgets
+                     _ => corner_radii.radius_xl.into(),
+                 },
+                 ..Default::default()

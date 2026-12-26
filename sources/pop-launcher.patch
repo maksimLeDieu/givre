@@ -1,0 +1,133 @@
+diff --git a/plugins/src/cosmic_toplevel/mod.rs b/plugins/src/cosmic_toplevel/mod.rs
+index 0b711bb..503624a 100644
+--- a/plugins/src/cosmic_toplevel/mod.rs
++++ b/plugins/src/cosmic_toplevel/mod.rs
+@@ -107,6 +107,13 @@ pub async fn main() {
+     }
+ }
+ 
++fn entries(locales: &[String]) -> Vec<DesktopEntry> {
++    fde::Iter::new(fde::default_paths())
++        .map(|path| DesktopEntry::from_path(path, Some(locales)))
++        .filter_map(Result::ok)
++        .collect()
++}
++
+ struct App<W> {
+     locales: Vec<String>,
+     desktop_entries: Vec<DesktopEntry>,
+@@ -124,10 +131,7 @@ impl<W: AsyncWrite + Unpin> App<W> {
+ 
+         let locales = fde::get_languages_from_env();
+ 
+-        let desktop_entries = fde::Iter::new(fde::default_paths())
+-            .map(|path| DesktopEntry::from_path(path, Some(&locales)))
+-            .filter_map(Result::ok)
+-            .collect::<Vec<_>>();
++        let desktop_entries = entries(&locales);
+ 
+         (
+             Self {
+@@ -174,6 +178,17 @@ impl<W: AsyncWrite + Unpin> App<W> {
+         }
+     }
+ 
++    fn names_another(&self, query: &str, own: &DesktopEntry) -> bool {
++        self.desktop_entries.iter().any(|e| {
++            e.id() != own.id()
++                && !e.no_display()
++                && e.name(&self.locales).is_some_and(|name| {
++                    name.split_ascii_whitespace()
++                        .any(|word| word.to_ascii_lowercase().starts_with(query))
++                })
++        })
++    }
++
+     async fn search(&mut self, query: &str) {
+         fn contains_pattern(needle: &str, haystack: &[&str]) -> bool {
+             let needle = needle.to_ascii_lowercase();
+@@ -192,12 +207,20 @@ impl<W: AsyncWrite + Unpin> App<W> {
+ 
+             let keywords = entry.keywords(&self.locales);
+ 
++            // Givre: in a window that is not the everyday browser's, the end of the title is not its name
++            let title = info
++                .title
++                .strip_suffix(" — Mozilla Firefox")
++                .filter(|t| !t.is_empty() && !info.app_id.to_ascii_lowercase().contains("firefox"))
++                .unwrap_or(&info.title);
++
++            // Givre: a word that begins the name of another program asks for that program ("twitch" while Ondes, which has it among its keywords, is open)
+             let retain = query.is_empty()
+                 || contains_pattern(&info.app_id, &haystack)
+-                || contains_pattern(&info.title, &haystack)
++                || contains_pattern(title, &haystack)
+                 || keywords.as_ref().is_some_and(|keywords| {
+                     keywords.iter().any(|k| contains_pattern(k, &haystack))
+-                });
++                }) && !self.names_another(&query, &entry);
+ 
+             if !retain {
+                 continue;
+@@ -213,7 +236,7 @@ impl<W: AsyncWrite + Unpin> App<W> {
+                 // XXX protocol id may be re-used later
+                 id: info.foreign_toplevel.id().protocol_id(),
+                 window: Some((0, info.foreign_toplevel.id().protocol_id())),
+-                description: info.title.clone(),
++                description: title.to_owned(),
+                 name: get_description(&entry, &self.locales),
+                 icon: Some(IconSource::Name(icon_name)),
+                 keywords: keywords
+@@ -226,5 +249,10 @@ impl<W: AsyncWrite + Unpin> App<W> {
+ 
+         send(&mut self.tx, PluginResponse::Finished).await;
+         let _ = self.tx.flush().await;
++
++        // Givre: this plugin lives as long as the session; the programs are read again each time the search box opens
++        if query.is_empty() {
++            self.desktop_entries = entries(&self.locales);
++        }
+     }
+ }
+diff --git a/plugins/src/desktop_entries/utils.rs b/plugins/src/desktop_entries/utils.rs
+index 66c2cbd..897c62c 100644
+--- a/plugins/src/desktop_entries/utils.rs
++++ b/plugins/src/desktop_entries/utils.rs
+@@ -21,20 +21,9 @@ pub fn path_string(source: &PathSource) -> Cow<'static, str> {
+ }
+ 
+ pub fn get_description<'a>(de: &'a DesktopEntry, locales: &[String]) -> String {
+-    let path_source = PathSource::guess_from(&de.path);
+-
+-    let desc_source = path_string(&path_source).to_string();
+-
+-    match de.comment(locales) {
+-        Some(desc) => {
+-            if desc.is_empty() {
+-                desc_source
+-            } else {
+-                format!("{} - {}", desc_source, desc)
+-            }
+-        }
+-        None => desc_source,
+-    }
++    // Givre: the sentence of the program alone, without the place of its file ("System - ")
++    let texte = de.comment(locales).filter(|d| !d.trim().is_empty()).or_else(|| de.generic_name(locales)).or_else(|| de.full_name(locales));
++    texte.map(|t| t.into_owned()).unwrap_or_default()
+ }
+ 
+ // todo: cache
+diff --git a/plugins/src/web/mod.rs b/plugins/src/web/mod.rs
+index 3137be8..940a45e 100644
+--- a/plugins/src/web/mod.rs
++++ b/plugins/src/web/mod.rs
+@@ -84,7 +84,8 @@ impl App {
+ 
+     pub async fn search(&mut self, query: String) {
+         self.queries.clear();
+-        if let Some(word) = query.split_ascii_whitespace().next() {
++        // Givre: a word alone ("youtube", "amazon") is the name of a program or of a site, not yet a search
++        if let Some(word) = query.split_ascii_whitespace().next().filter(|word| query.trim() != *word) {
+             if let Some(defs) = self.config.get(word) {
+                 for (id, def) in defs.iter().enumerate() {
+                     let (_, mut query) = query.split_at(word.len());

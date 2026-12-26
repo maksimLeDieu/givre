@@ -1,0 +1,90 @@
+cosmic-comp in Givre (GPL-3.0-only)
+
+/usr/lib/givre/comp/coeur/cosmic-comp is cosmic-comp 1.12.0 with the changes of cosmic-comp.patch:
+- a window opens from the place that was clicked, and fades with its glass when it closes, also when its program is gone;
+- the launcher, the application library, the menus of the panel and the notifications appear softly;
+- a corner radius that is too large for a surface no longer ends its program (the panel and the dock could vanish and
+  then keep a processor core busy);
+- the glass behind a window follows it when it is drawn smaller;
+- in a nested window, nothing is shown when nothing was drawn;
+- the empty screen has the dark blue of the boot animation instead of grey;
+- a window that opens, or goes back to its normal size, while the dock changes keeps the size it was given (it could end up
+  too large, its lower part under the dock);
+- a window that opens maximized or full screen is told so with its first size (its buttons went past the edge of the screen),
+  and has a normal size to go back to;
+- a window that cannot be resized no longer goes full size when its title is double-clicked;
+- a window that keeps one size gets the size it asks for, also after its first image (a question that fits its text could stay
+  far too large, half empty);
+- the glass is drawn in one go: about 15 orders to the graphics card for a picture instead of 115.
+COSMIC_ANIMATION_SLOWDOWN=8 makes the animations 8 times slower, to look at them.
+
+To build it:
+  git clone --branch epoch-1.12.0 https://github.com/pop-os/cosmic-comp && cd cosmic-comp
+  git apply ../cosmic-comp.patch
+  cargo build --release
+The patch points libdisplay-info-sys to ../libdisplay-info-sys: a copy of that crate (0.3.0) that accepts libdisplay-info
+up to 0.4 in its build script. With an older libdisplay-info, remove the [patch.crates-io] lines of Cargo.toml.
+
+The normal cosmic-comp stays installed. givre-composeur (/usr/share/givre/bin) uses ours only when the installed
+cosmic-comp has the version written in /usr/lib/givre/comp/version.
+
+cosmic-files-applet in Givre (GPL-3.0-only)
+
+/usr/local/bin/cosmic-files-applet, which draws the desktop, is the one of cosmic-files 1.12.0 with cosmic-files-givre.patch:
+free places for the icons, icons that move away from the widgets, "Ajouter des widgets..." in the right-click menu.
+To build it:
+  git clone --branch epoch-1.12.0 https://github.com/pop-os/cosmic-files && cd cosmic-files
+  git apply ../cosmic-files-givre.patch && cargo build --release -p cosmic-files-applet
+Delete /usr/local/bin/cosmic-files-applet to go back to the normal one.
+
+cosmic-files in Givre (GPL-3.0-only)
+
+/usr/lib/givre/comp/cosmic-files is the Files application of cosmic-files 1.12.0 with the same cosmic-files-givre.patch: the number
+of elements of a folder and the sizes ("10,5 Mo") are written in French, and a few French texts are put right. Built with `cargo build --release -p cosmic-files`. It is used under the same rule
+as our cosmic-comp: with the first new version of COSMIC, the normal one comes back.
+cosmic-files, cosmic-files-applet and givre-widgets are built with iced-bureau.patch: a program no longer stops when its surface changes
+size between two images (that part alone is iced-givre.patch), and the desktop draws one picture at most for a picture of the screen when its
+size changes several times in a row. When the screen of the surface that holds the clipboard is turned off, another surface takes over.
+cosmic-files and cosmic-files-applet are also built with libcosmic-touches.patch (names of the keys in the menus, Ctrl and the digits of a
+French keyboard) and smithay-clipboard-givre.patch (a drop on a program where nobody has clicked yet).
+
+cosmic-notifications in Givre (GPL-3.0-only)
+
+/usr/lib/givre/comp/cosmic-notifications is cosmic-notifications 1.12.0 with cosmic-notifications.patch: the text of a
+notification has the font of the theme, like its title; its choices are real buttons (three at most); it stays 5 seconds, or 10 when
+there is a choice; when a card changes height, the cards after it follow. Built with iced-givre.patch and libcosmic-givre.patch (rounder cards), and used under the same rule.
+
+cosmic-panel in Givre (GPL-3.0-only)
+
+/usr/lib/givre/comp/cosmic-panel is the bar and the dock of cosmic-panel 1.12.0 with cosmic-panel.patch, used under the same rule:
+- after a change of the size of the screen, the bar and the dock are drawn at their new size at once (they stayed stretched until
+  something else changed in them, a minute for the clock);
+- while the bar and the dock move to or from the edge, the free space of the screen changes once, not at each step: every window
+  that fills the screen was resized 14 times.
+To build it:
+  git clone --branch epoch-1.12.0 https://github.com/pop-os/cosmic-panel && cd cosmic-panel
+  git apply ../cosmic-panel.patch && cargo build --release
+
+/usr/lib/givre/comp/cosmic-comp is the guardian of our cosmic-comp (gardien.rs, one file, with the crate libc 0.2). COSMIC starts it; it starts
+ours, and gives the place to /usr/bin/cosmic-comp when ours stops by accident.
+
+The clock, the bell and the sound of the bar in Givre (GPL-3.0-only)
+
+/usr/lib/givre/comp/applets/cosmic-applets holds three applets of cosmic-applets 1.12.0 with cosmic-applets-givre.patch: the clock changes with
+the minute and its calendar has no empty line; the list of the notifications has their choices as buttons and a dot on the bell for the new ones;
+the sound has a line for each program that plays and the choice of the output in one click. The other applets are the normal ones.
+To build it:
+  git clone --branch epoch-1.12.0 https://github.com/pop-os/cosmic-applets && cd cosmic-applets
+  git apply ../cosmic-applets-givre.patch && cargo build --release -p givre-applets
+It is used only when the installed cosmic-applets has the version written in /usr/lib/givre/comp/applets/version.
+
+cosmic-edit and cosmic-term in Givre (GPL-3.0-only)
+
+/usr/lib/givre/comp/cosmic-edit and cosmic-term are the editor and the terminal of COSMIC 1.12.0 (tags epoch-1.12.0 of
+https://github.com/pop-os/cosmic-edit and https://github.com/pop-os/cosmic-term), their own code unchanged, built with the same
+iced-givre.patch, libcosmic-touches.patch and smithay-clipboard-givre.patch as Files. Used under the same rule as our cosmic-comp.
+
+pop-launcher in Givre (MPL-2.0)
+
+/usr/lib/givre/pop-launcher is pop-launcher (https://github.com/pop-os/launcher, commit 4111617) with pop-launcher.patch: the list of the
+applications shows the sentence of each program without "System - " in front. Only two plugins of the search box use it.

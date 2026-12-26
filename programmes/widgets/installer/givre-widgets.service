@@ -1,0 +1,16 @@
+[Unit]
+Description=Widgets du bureau de Givre
+PartOf=graphical-session.target
+After=graphical-session.target
+ConditionEnvironment=WAYLAND_DISPLAY
+
+[Service]
+ExecStart=/usr/bin/givre-widgets
+Restart=on-failure
+RestartSec=2
+# Le bureau et les jeux passent avant.
+Slice=session.slice
+Nice=5
+
+[Install]
+WantedBy=graphical-session.target

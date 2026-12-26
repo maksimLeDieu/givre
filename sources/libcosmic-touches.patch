@@ -1,0 +1,126 @@
+diff --git a/i18n/en/libcosmic.ftl b/i18n/en/libcosmic.ftl
+index 257fc44..9d1b6c6 100644
+--- a/i18n/en/libcosmic.ftl
++++ b/i18n/en/libcosmic.ftl
+@@ -37,3 +37,16 @@ saturday = Saturday
+ sat = Sat
+ sunday = Sunday
+ sun = Sun
++
++# Givre: names of the keys, in the menus
++key-backspace = Backspace
++key-delete = Delete
++key-end = End
++key-enter = Enter
++key-escape = Escape
++key-home = Home
++key-insert = Insert
++key-page-down = Page Down
++key-page-up = Page Up
++key-shift = Shift
++key-space = Space
+diff --git a/i18n/fr/libcosmic.ftl b/i18n/fr/libcosmic.ftl
+index 1ec6c0c..0f87149 100644
+--- a/i18n/fr/libcosmic.ftl
++++ b/i18n/fr/libcosmic.ftl
+@@ -32,3 +32,14 @@ thu = Jeu
+ fri = Ven
+ sat = Sam
+ sun = Dim
++key-backspace = Retour arrière
++key-delete = Suppr
++key-end = Fin
++key-enter = Entrée
++key-escape = Échap
++key-home = Début
++key-insert = Inser
++key-page-down = Page suiv.
++key-page-up = Page préc.
++key-shift = Maj
++key-space = Espace
+diff --git a/src/widget/menu/key_bind.rs b/src/widget/menu/key_bind.rs
+index 15b426a..bf9c91d 100644
+--- a/src/widget/menu/key_bind.rs
++++ b/src/widget/menu/key_bind.rs
+@@ -1,4 +1,4 @@
+-use iced_core::keyboard::key::{Code, Physical};
++use iced_core::keyboard::key::{Code, Named, Physical};
+ use iced_core::keyboard::{Key, Modifiers};
+ use std::fmt;
+ 
+@@ -54,7 +54,14 @@ impl KeyBind {
+             || (!is_latin_shortcut_key(key)
+                 && physical_key
+                     .and_then(physical_key_to_latin)
+-                    .is_some_and(|latin| self.key_eq(&latin)));
++                    .is_some_and(|latin| self.key_eq(&latin)))
++            // Givre: where the digits of the first row need Shift (French keyboards), the key of 1
++            // is enough for Ctrl + 1
++            || (!modifiers.is_empty()
++                && !modifiers.shift()
++                && physical_key
++                    .and_then(physical_digit)
++                    .is_some_and(|digit| self.key_eq(&digit)));
+         key_eq
+             && modifiers.logo() == self.modifiers.contains(&Modifier::Super)
+             && modifiers.control() == self.modifiers.contains(&Modifier::Ctrl)
+@@ -140,15 +147,56 @@ fn physical_key_to_latin(physical_key: &Physical) -> Option<Key> {
+     Some(Key::Character(ch.into()))
+ }
+ 
++/// The digit written on a key of the first row, whatever the key types without Shift.
++fn physical_digit(physical_key: &Physical) -> Option<Key> {
++    let digit = match physical_key {
++        Physical::Code(Code::Digit0) => "0",
++        Physical::Code(Code::Digit1) => "1",
++        Physical::Code(Code::Digit2) => "2",
++        Physical::Code(Code::Digit3) => "3",
++        Physical::Code(Code::Digit4) => "4",
++        Physical::Code(Code::Digit5) => "5",
++        Physical::Code(Code::Digit6) => "6",
++        Physical::Code(Code::Digit7) => "7",
++        Physical::Code(Code::Digit8) => "8",
++        Physical::Code(Code::Digit9) => "9",
++        _ => return None,
++    };
++    Some(Key::Character(digit.into()))
++}
++
++/// Givre: the name of a key as it is written on the keyboard of the person.
++fn key_name(named: Named) -> String {
++    match named {
++        Named::ArrowDown => "↓".into(),
++        Named::ArrowLeft => "←".into(),
++        Named::ArrowRight => "→".into(),
++        Named::ArrowUp => "↑".into(),
++        Named::Backspace => crate::fl!("key-backspace"),
++        Named::Delete => crate::fl!("key-delete"),
++        Named::End => crate::fl!("key-end"),
++        Named::Enter => crate::fl!("key-enter"),
++        Named::Escape => crate::fl!("key-escape"),
++        Named::Home => crate::fl!("key-home"),
++        Named::Insert => crate::fl!("key-insert"),
++        Named::PageDown => crate::fl!("key-page-down"),
++        Named::PageUp => crate::fl!("key-page-up"),
++        other => format!("{other:?}"),
++    }
++}
++
+ impl fmt::Display for KeyBind {
+     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+         for modifier in self.modifiers.iter() {
+-            write!(f, "{:?} + ", modifier)?;
++            match modifier {
++                Modifier::Shift => write!(f, "{} + ", crate::fl!("key-shift"))?,
++                other => write!(f, "{other:?} + ")?,
++            }
+         }
+         match &self.key {
+-            Key::Character(c) if c.as_str() == " " => write!(f, "Space"),
++            Key::Character(c) if c.as_str() == " " => write!(f, "{}", crate::fl!("key-space")),
+             Key::Character(c) => write!(f, "{}", c.to_uppercase()),
+-            Key::Named(named) => write!(f, "{:?}", named),
++            Key::Named(named) => write!(f, "{}", key_name(*named)),
+             other => write!(f, "{:?}", other),
+         }
+     }

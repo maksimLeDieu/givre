@@ -1,0 +1,58 @@
+diff --git a/src/dnd/state.rs b/src/dnd/state.rs
+index b4145e7..8042a48 100644
+--- a/src/dnd/state.rs
++++ b/src/dnd/state.rs
+@@ -390,21 +390,17 @@ where
+         Ok(())
+     }
+ 
+-    fn user_selected_action(&mut self, a: DndAction) -> std::io::Result<()> {
+-        let latest = self
+-            .latest_seat
+-            .as_ref()
+-            .ok_or_else(|| Error::new(ErrorKind::Other, "no events received on any seat"))?;
+-        let seat = self
+-            .seats
+-            .get_mut(latest)
+-            .ok_or_else(|| Error::new(ErrorKind::Other, "active seat lost"))?;
++    /// Givre: the offer of the drag in progress, whatever its seat. A program where nobody has
++    /// clicked yet has no latest seat: what was dropped on it was lost.
++    fn drag_offer(&self) -> std::io::Result<DragOffer> {
++        self.seats
++            .values()
++            .find_map(|seat| seat.data_device.as_ref()?.data().drag_offer())
++            .ok_or_else(|| Error::new(ErrorKind::Other, "offer does not exist."))
++    }
+ 
+-        let offer = seat
+-            .data_device
+-            .as_ref()
+-            .and_then(|d| d.data().drag_offer())
+-            .ok_or_else(|| Error::new(ErrorKind::Other, "offer does not exist."))?;
++    fn user_selected_action(&mut self, a: DndAction) -> std::io::Result<()> {
++        let offer = self.drag_offer()?;
+         offer.set_actions(a, a);
+ 
+         if let Some(mime_type) = self.dnd_state.selected_mime.clone() {
+@@ -416,20 +412,7 @@ where
+     /// Load data for the given target.
+     pub fn load_dnd(&mut self, mut mime_type: MimeType, peek: bool) -> std::io::Result<()> {
+         let cur_id = self.cur_id();
+-        let latest = self
+-            .latest_seat
+-            .as_ref()
+-            .ok_or_else(|| Error::new(ErrorKind::Other, "no events received on any seat"))?;
+-        let seat = self
+-            .seats
+-            .get_mut(latest)
+-            .ok_or_else(|| Error::new(ErrorKind::Other, "active seat lost"))?;
+-
+-        let offer = seat
+-            .data_device
+-            .as_ref()
+-            .and_then(|d| d.data().drag_offer())
+-            .ok_or_else(|| Error::new(ErrorKind::Other, "offer does not exist."))?;
++        let offer = self.drag_offer()?;
+ 
+         let read_pipe = { offer.receive(mime_type.to_string())? };
+ 

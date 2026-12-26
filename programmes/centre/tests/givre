@@ -1,0 +1,47 @@
+#!/bin/bash
+# Faux « givre » pour essayer l'application sans le système. MODE=essai|installe|virtuel
+MODE=${MODE:-essai}
+avance() { for i in "$@"; do echo "%% ${i%%:*} ${i#*:}"; echo ":: ${i#*:}"; echo "(1/3) paquet-$RANDOM  12,4 Mio  38,2 Mio/s"; sleep "${PAUSE:-0.5}"; done; }
+case "$1 $2" in
+"etat --json")
+if [ "$MODE" = virtuel ]; then PROFIL=indisponible; CG='{"nom":"VMware SVGA II","fabricant":"virtuel","pilote":"vmwgfx","version":"","etat":"info","message":"Carte d’une machine virtuelle. Les jeux y sont lents."}'
+else PROFIL=equilibre; CG='{"nom":"NVIDIA GeForce RTX 3060","fabricant":"nvidia","pilote":"nvidia","version":"620.80","etat":"ok","message":"Le bon pilote est en place."},{"nom":"AMD Radeon Graphics","fabricant":"amd","pilote":"amdgpu","version":"","etat":"ok","message":"Carte du processeur, prête en secours."}'; fi
+cat <<J
+{"systeme":{"nom":"Givre","version":"0.3","noyau":"7.3.9-1-cachyos","mode":"$MODE","nom_machine":"givre"},
+"processeur":{"nom":"AMD Ryzen 5 7600 6-Core Processor","coeurs":6,"fils":12,"niveau":"x86-64-v4","paquets":"generique","pilote_frequence":"amd-pstate-epp","microcode":true},
+"graphique":[$CG],"memoire":{"total_mo":32000,"utilise_mo":1200},"disque":{"total_go":930,"libre_go":700},
+"verifications":[
+{"id":"pilote-graphique","titre":"Pilote graphique","etat":"ok","message":"NVIDIA 620.80 est actif.","action":null,"action_nom":null},
+{"id":"processeur","titre":"Processeur","etat":"info","message":"Des logiciels plus rapides existent pour ton Ryzen 5.","action":"optimise","action_nom":"Optimiser"},
+{"id":"maj","titre":"Mises à jour","etat":"attention","message":"12 mises à jour attendent.","action":"maj","action_nom":"Mettre à jour"},
+{"id":"reseau","titre":"Internet","etat":"ok","message":"Connecté par câble.","action":null,"action_nom":null},
+{"id":"secure-boot","titre":"Démarrage sécurisé","etat":"erreur","message":"Il est désactivé. Certains jeux en ligne le demandent.","action":"fortnite --prepare","action_nom":"Préparer"}],
+"profil":"$PROFIL","jeu":${JEU:-false},"mises_a_jour":{"nombre":12,"verifie_le":"2026-12-24T19:00:00"}}
+J
+;;
+"liste --json") cat <<'J'
+[{"id":"steam","categorie":"jeux","nom":"Steam","description":"La boutique et tes jeux, avec Proton pour ceux de Windows.","taille_mo":40,"installe":true,"recommande":true,"icone":"steam","lancer":"steam.desktop","note":null},
+{"id":"heroic","categorie":"jeux","nom":"Heroic","description":"Tes jeux Epic Games, GOG et Amazon.","taille_mo":310,"installe":false,"recommande":true,"icone":"heroic","lancer":"heroic.desktop","note":"Nécessaire pour Fortnite"},
+{"id":"prism","categorie":"jeux","nom":"Prism Launcher","description":"Minecraft Java, avec les mods.","taille_mo":95,"installe":false,"recommande":true,"icone":"org.prismlauncher.PrismLauncher","lancer":"x.desktop","note":"Demande un compte Microsoft qui possède le jeu"},
+{"id":"lutris","categorie":"jeux","nom":"Lutris","description":"Les autres boutiques et les vieux jeux.","taille_mo":120,"installe":false,"recommande":false,"icone":"applications-games","lancer":"l.desktop","note":null},
+{"id":"mangohud","categorie":"jeux","nom":"MangoHud","description":"Images par seconde et températures pendant le jeu.","taille_mo":6,"installe":true,"recommande":true,"icone":"","lancer":null,"note":null},
+{"id":"libreoffice","categorie":"bureautique","nom":"LibreOffice","description":"Textes, tableaux et présentations. Ouvre les fichiers Word et Excel.","taille_mo":420,"installe":false,"recommande":true,"icone":"accessories-text-editor","lancer":"a.desktop","note":null},
+{"id":"vscode","categorie":"developpement","nom":"VS Code","description":"L’éditeur de code le plus utilisé.","taille_mo":380,"installe":false,"recommande":true,"icone":"utilities-terminal","lancer":"a.desktop","note":null},
+{"id":"claude","categorie":"developpement","nom":"Claude Code","description":"Programme avec Claude dans le terminal.","taille_mo":180,"installe":false,"recommande":true,"icone":"","lancer":"a.desktop","note":"Demande un compte Claude"},
+{"id":"ollama","categorie":"ia","nom":"Ollama","description":"Fais tourner des modèles de langage sur ton PC.","taille_mo":1900,"installe":false,"recommande":true,"icone":"","lancer":null,"note":"Avec 6 Go de mémoire graphique, vise les modèles de 7 milliards de paramètres"},
+{"id":"comfyui","categorie":"ia","nom":"ComfyUI","description":"Crée des images par blocs à relier.","taille_mo":5200,"installe":false,"recommande":false,"icone":"","lancer":"a.desktop","note":null},
+{"id":"firefox","categorie":"internet","nom":"Firefox","description":"Le navigateur web.","taille_mo":250,"installe":true,"recommande":true,"icone":"web-browser","lancer":"f.desktop","note":null},
+{"id":"discord","categorie":"internet","nom":"Discord","description":"Parler et écrire à tes amis.","taille_mo":110,"installe":false,"recommande":true,"icone":"","lancer":"d.desktop","note":null},
+{"id":"btop","categorie":"systeme","nom":"btop","description":"Ce que fait ton PC, en direct.","taille_mo":2,"installe":true,"recommande":false,"icone":"utilities-system-monitor","lancer":"b.desktop","note":null}]
+J
+;;
+"sauvegardes --json") if [ "$MODE" = essai ]; then echo '[]'; else echo '[{"id":12,"date":"2026-12-24T19:00:00","description":"Avant la mise à jour"},{"id":11,"date":"2026-12-23T08:12:00","description":"Avant Steam"}]'; fi;;
+"fortnite --json") cat <<'J'
+{"possible":true,"etapes":[{"titre":"UEFI","etat":"ok","message":"Le PC démarre en UEFI."},{"titre":"TPM 2.0","etat":"ok","message":"La puce est présente et active."},{"titre":"Démarrage sécurisé","etat":"attention","message":"À activer dans le BIOS après la préparation."},{"titre":"Heroic","etat":"info","message":"Sera installé."}],"action":"fortnite --prepare","action_nom":"Préparer Fortnite"}
+J
+;;
+lance*) exit "${LANCE:-0}";;
+rapport*) echo "Rapport écrit dans /tmp/rapport-givre.txt";;
+retire*) avance 30:Retrait; echo "erreur : le paquet $2 est requis par steam" >&2; exit 1;;
+*) avance 5:Préparation 20:Téléchargement 45:Téléchargement 70:Installation 95:Finitions;;
+esac

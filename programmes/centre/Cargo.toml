@@ -1,0 +1,38 @@
+[package]
+name = "centre-givre"
+version = "0.4.3"
+edition = "2024"
+license = "GPL-3.0-only"
+description = "Centre Givre : l'état du PC et les logiciels, en un clic"
+default-run = "centre-givre"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["process", "io-util", "rt", "time", "macros", "signal"] }
+futures = "0.3"
+libc = "0.2"
+# La même que celle de libcosmic.
+zbus = "6.8"
+
+# Version utilisée par COSMIC 1.12.
+[dependencies.libcosmic]
+git = "https://github.com/pop-os/libcosmic"
+rev = "be7937d5c2495d002311709d0e68c3f8f845265a"
+default-features = false
+features = ["winit", "tokio", "wayland", "multi-window", "a11y", "dbus-config", "single-instance", "markdown", "xdg-portal"]
+
+# Le type rendu par les widgets faits maison pour les lecteurs d'écran.
+[dependencies.iced_accessibility]
+git = "https://github.com/pop-os/libcosmic"
+rev = "be7937d5c2495d002311709d0e68c3f8f845265a"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+strip = true
+panic = "abort"
+
+[profile.dev]
+opt-level = 1
+debug = "line-tables-only"

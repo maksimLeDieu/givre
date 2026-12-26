@@ -1,0 +1,317 @@
+diff --git a/cosmic-notifications-util/src/markup.rs b/cosmic-notifications-util/src/markup.rs
+index e06a5d8..14ecba4 100644
+--- a/cosmic-notifications-util/src/markup.rs
++++ b/cosmic-notifications-util/src/markup.rs
+@@ -1,10 +1,7 @@
+ use cosmic::{
+     cosmic_theme,
+     iced::core::text::Span,
+-    iced::{
+-        Font,
+-        font::{Style, Weight},
+-    },
++    iced::font::{Style, Weight},
+ };
+ 
+ // Handle break lines, etc. in the future
+@@ -23,7 +20,8 @@ fn _prepare_html(text: &str) -> String {
+ // https://specifications.freedesktop.org/notification/1.2/markup.html
+ // TODO: impl <img> tag handling
+ fn sanitize_html(tags: &[String], content: &str) -> Span<'static> {
+-    let mut font = Font::default();
++    // the font of the theme, like the title above; Font::default() is always "Open Sans"
++    let mut font = cosmic::font::default();
+     let mut span = Span::new(content.to_owned());
+ 
+     for tag in tags {
+diff --git a/src/app.rs b/src/app.rs
+index 71be7c2..4d7cd27 100644
+--- a/src/app.rs
++++ b/src/app.rs
+@@ -6,7 +6,7 @@ use cosmic::iced::event::listen_raw;
+ use cosmic::iced::platform_specific::runtime::wayland::layer_surface::{
+     IcedMargin, IcedOutput, SctkLayerSurfaceSettings,
+ };
+-use cosmic::iced::platform_specific::shell::commands::popup::destroy_popup;
++use cosmic::iced::platform_specific::shell::commands::popup::{destroy_popup, reposition};
+ use cosmic::iced::platform_specific::shell::wayland::commands::{
+     activation,
+     corner_radius::corner_radius,
+@@ -16,7 +16,7 @@ use cosmic::iced::platform_specific::shell::wayland::commands::{
+ };
+ use cosmic::iced::runtime::platform_specific::wayland::CornerRadius;
+ use cosmic::iced::runtime::platform_specific::wayland::popup::{SctkPopupSettings, SctkPositioner};
+-use cosmic::iced::widget::{column, rich_text, row, space};
++use cosmic::iced::widget::{column, container, rich_text, row, space};
+ use cosmic::iced::window::Id as SurfaceId;
+ use cosmic::iced::{self, Length, Limits, Subscription, id};
+ use cosmic::surface;
+@@ -36,6 +36,47 @@ use tokio::sync::mpsc;
+ 
+ static NOTIFICATIONS_APPLET: &str = "com.system76.CosmicAppletNotifications";
+ 
++/// Givre: how long a notification stays when its application leaves it to us, in milliseconds.
++/// 3 seconds are too short to read two lines, and a choice needs more time.
++const STAY: u32 = 5_000;
++const STAY_WITH_CHOICES: u32 = 10_000;
++
++/// Givre: the choices that an application offers. "default" is a click on the card itself.
++fn choices(notification: &Notification) -> impl Iterator<Item = &(ActionId, String)> {
++    notification
++        .actions
++        .iter()
++        .filter(|(id, label)| !matches!(id, ActionId::Default) && !label.trim().is_empty())
++        .take(3)
++}
++
++/// Givre: these choices as buttons, side by side when two short ones fit, one below the other if not.
++fn choice_buttons(notification: &Notification) -> Option<Element<'_, Message>> {
++    let list: Vec<_> = choices(notification).collect();
++    if list.is_empty() {
++        return None;
++    }
++    let short = list.len() == 2 && list.iter().all(|(_, label)| label.chars().count() <= 14);
++    let id = notification.id;
++    let buttons = list.into_iter().map(|(action, label)| {
++        button::custom(
++            container(text::body(label.as_str()))
++                .center_x(Length::Fill)
++                .padding([5, 8]),
++        )
++        .width(Length::Fill)
++        .on_press(Message::ActivateChoice(id, action.clone()))
++        .class(cosmic::theme::Button::Standard)
++        .into()
++    });
++    let buttons: Element<_> = if short {
++        row(buttons).spacing(8).into()
++    } else {
++        column(buttons).spacing(6).into()
++    };
++    Some(container(buttons).padding([10, 0, 0, 0]).into())
++}
++
+ pub fn run() -> cosmic::iced::Result {
+     cosmic::app::run::<CosmicNotifications>(
+         Settings::default()
+@@ -89,6 +130,7 @@ struct CosmicNotifications {
+ #[derive(Debug, Clone)]
+ enum Message {
+     ActivateNotification(u32),
++    ActivateChoice(u32, ActionId),
+     ActivationToken(Option<String>, u32, Option<ActionId>),
+     Dismissed(u32),
+     Notification(notifications::Event),
+@@ -297,7 +339,13 @@ impl CosmicNotifications {
+     fn cards_on(&self, layer: Layer) -> impl DoubleEndedIterator<Item = &Notification> {
+         self.cards
+             .iter()
+-            .filter(move |n| self.card_layer(n) == layer)
++            .filter(move |n| self.card_layer(n) == layer && self.allowed(n))
++    }
++
++    /// Givre: "do not disturb" stops what comes by itself. The card that answers a key
++    /// the person has just pressed (dictation, capture) still shows, or it looks broken.
++    fn allowed(&self, notification: &Notification) -> bool {
++        !self.config.do_not_disturb || notification.category() == Some("x-givre.direct")
+     }
+ 
+     fn anchored_at_bottom(&self) -> bool {
+@@ -364,6 +412,56 @@ impl CosmicNotifications {
+         set_margin(self.top.id, m.top, m.right, m.bottom, m.left)
+     }
+ 
++    /// Givre: the place of a popup, just after `anchor_rect` in its parent.
++    fn positioner(&self, anchor_rect: iced::Rectangle<i32>) -> SctkPositioner {
++        let bottom = self.anchored_at_bottom();
++        SctkPositioner {
++            size: None,
++            size_limits: Limits::NONE
++                .min_width(300.0)
++                .min_height(1.0)
++                .max_height(1920.0)
++                .max_width(300.0),
++            anchor_rect,
++            anchor: if bottom {
++                cosmic::cctk::sctk::reexports::protocols::xdg::shell::client::xdg_positioner::Anchor::Top
++            } else {
++                cosmic::cctk::sctk::reexports::protocols::xdg::shell::client::xdg_positioner::Anchor::Bottom
++            },
++            gravity: if bottom {
++                cosmic::cctk::sctk::reexports::protocols::xdg::shell::client::xdg_positioner::Gravity::Top
++            } else {
++                cosmic::cctk::sctk::reexports::protocols::xdg::shell::client::xdg_positioner::Gravity::Bottom
++            },
++            constraint_adjustment: 0, // TODO do we want to allow sliding if there is no other way?
++            offset: if bottom { (0, -8) } else { (0, 8) },
++            reactive: true,
++        }
++    }
++
++    /// Givre: keeps the new size of a popup. When its height changes, the popup after it has to
++    /// follow: without this, a tall card that arrives above a small one is covered by it.
++    fn resize_popup(&mut self, id: SurfaceId, size: iced::Size) -> Option<Task<Message>> {
++        let popups = [&mut self.top.popups, &mut self.overlay.popups]
++            .into_iter()
++            .find(|popups| popups.iter().any(|p| p.0 == id))?;
++        let n = popups.iter().position(|p| p.0 == id)?;
++        let old = popups[n].2.replace(size);
++        let next = popups.get(n + 1).map(|p| p.0);
++        Some(match next {
++            Some(next) if old.is_some_and(|old| old.height != size.height) => reposition(
++                next,
++                self.positioner(iced::Rectangle {
++                    x: 0,
++                    y: 0,
++                    width: size.width as i32,
++                    height: size.height as i32,
++                }),
++            ),
++            _ => Task::none(),
++        })
++    }
++
+     /// Append one popup to the chain on `layer`, showing the next notification
+     /// of that layer.
+     fn create_popup(&mut self, layer: Layer) -> Task<Message> {
+@@ -390,29 +488,7 @@ impl CosmicNotifications {
+                     .unwrap_or_default(),
+             ),
+         };
+-        let bottom = self.anchored_at_bottom();
+-        let positioner = SctkPositioner {
+-            size: None,
+-            size_limits: Limits::NONE
+-                .min_width(300.0)
+-                .min_height(1.0)
+-                .max_height(1920.0)
+-                .max_width(300.0),
+-            anchor_rect,
+-            anchor: if bottom {
+-                cosmic::cctk::sctk::reexports::protocols::xdg::shell::client::xdg_positioner::Anchor::Top
+-            } else {
+-                cosmic::cctk::sctk::reexports::protocols::xdg::shell::client::xdg_positioner::Anchor::Bottom
+-            },
+-            gravity: if bottom {
+-                cosmic::cctk::sctk::reexports::protocols::xdg::shell::client::xdg_positioner::Gravity::Top
+-            } else {
+-                cosmic::cctk::sctk::reexports::protocols::xdg::shell::client::xdg_positioner::Gravity::Bottom
+-            },
+-            constraint_adjustment: 0, // TODO do we want to allow sliding if there is no other way?
+-            offset: if bottom { (0, -8) } else { (0, 8) },
+-            reactive: true,
+-        };
++        let positioner = self.positioner(anchor_rect);
+         let p_id = SurfaceId::unique();
+         let settings = SctkPopupSettings {
+             parent,
+@@ -427,7 +503,8 @@ impl CosmicNotifications {
+         let auto_id = iced::id::Id::unique();
+         let nth = surface.popups.len();
+         self.surface_mut(layer).popups.push((p_id, auto_id, None));
+-        let rad_xs = self.core.system_theme().cosmic().radius_xs();
++        // Givre: rounder cards, like the windows and the widgets
++        let rad_xs = self.core.system_theme().cosmic().radius_m();
+ 
+         Task::batch([
+             cosmic::surface::surface_task(cosmic::surface::action::app_popup(
+@@ -481,6 +558,7 @@ impl CosmicNotifications {
+                                             .map(|_: ()| Message::Ignore)
+                                     ]
+                                 )
++                                .push_maybe(choice_buttons(n))
+                                 .width(Length::Fill),
+                             );
+                             (n.id, e)
+@@ -533,7 +611,7 @@ impl CosmicNotifications {
+         let mut tasks = Vec::new();
+         for layer in [Layer::Overlay, Layer::Top] {
+             let n_cards = self.cards_on(layer).count();
+-            let want = !self.config.do_not_disturb && n_cards > 0;
++            let want = n_cards > 0;
+             if want && !self.surface(layer).active {
+                 self.surface_mut(layer).active = true;
+                 tasks.push(self.create_surface(layer));
+@@ -568,7 +646,9 @@ impl CosmicNotifications {
+         &mut self,
+         notification: Notification,
+     ) -> Task<<CosmicNotifications as cosmic::app::Application>::Message> {
+-        let mut timeout = u32::try_from(notification.expire_timeout).unwrap_or(3000);
++        let has_choices = choices(&notification).next().is_some();
++        let usual = if has_choices { STAY_WITH_CHOICES } else { STAY };
++        let mut timeout = u32::try_from(notification.expire_timeout).unwrap_or(usual);
+         let max_timeout = if notification.urgency() == 2 {
+             self.config.max_timeout_urgent
+         } else if notification.urgency() == 1 {
+@@ -576,8 +656,12 @@ impl CosmicNotifications {
+         } else {
+             self.config.max_timeout_low
+         }
+-        .unwrap_or(u32::try_from(notification.expire_timeout).unwrap_or(3000));
+-        timeout = timeout.min(max_timeout);
++        .unwrap_or(timeout);
++        timeout = timeout.min(if has_choices {
++            max_timeout.max(STAY_WITH_CHOICES)
++        } else {
++            max_timeout
++        });
+ 
+         let mut tasks = vec![if timeout > 0 {
+             iced::Task::perform(
+@@ -809,6 +893,9 @@ impl cosmic::Application for CosmicNotifications {
+                 tracing::trace!("requesting token for {id}");
+                 return self.request_activation(id, None);
+             }
++            Message::ActivateChoice(id, action) => {
++                return self.request_activation(id, Some(action));
++            }
+             Message::ActivationToken(token, id, action) => {
+                 tracing::trace!("token for {id}");
+                 if let Some(token) = token {
+@@ -852,7 +939,12 @@ impl cosmic::Application for CosmicNotifications {
+                 let dnd_turned_on = config.do_not_disturb && !self.config.do_not_disturb;
+                 self.config = config;
+                 if dnd_turned_on {
+-                    let ids: Vec<u32> = self.cards.iter().map(|n| n.id).collect();
++                    let ids: Vec<u32> = self
++                        .cards
++                        .iter()
++                        .filter(|n| !self.allowed(n))
++                        .map(|n| n.id)
++                        .collect();
+                     for id in ids {
+                         self.expire(id);
+                     }
+@@ -874,19 +966,13 @@ impl cosmic::Application for CosmicNotifications {
+                 return cosmic::task::message(cosmic::Action::Surface(a));
+             }
+             Message::PopupSize(id, mut size) => {
+-                let Some(p) = self
+-                    .top
+-                    .popups
+-                    .iter_mut()
+-                    .chain(self.overlay.popups.iter_mut())
+-                    .find(|p| p.0 == id)
+-                else {
+-                    return Task::none();
+-                };
+                 size.width = size.width.max(1.);
+                 size.height = size.height.max(1.);
+-                p.2 = Some(size);
+-                let rad_xs = self.core.system_theme().cosmic().radius_xs();
++                let Some(follow) = self.resize_popup(id, size) else {
++                    return Task::none();
++                };
++                // Givre: rounder cards, like the windows and the widgets
++        let rad_xs = self.core.system_theme().cosmic().radius_m();
+ 
+                 // Now that this popup has a size, the next one in its chain can
+                 // be positioned, and the top surface can move out from under
+@@ -903,6 +989,7 @@ impl cosmic::Application for CosmicNotifications {
+                         }),
+                     )
+                     .discard(),
++                    follow,
+                     self.sync_surfaces(),
+                 ]);
+             }

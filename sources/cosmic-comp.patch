@@ -1,0 +1,2529 @@
+diff --git a/Cargo.lock b/Cargo.lock
+index 7804ddf..c4501a9 100644
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -2927,8 +2927,6 @@ dependencies = [
+ [[package]]
+ name = "libdisplay-info-sys"
+ version = "0.3.0"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "26590d55b8819f9c6b0d95d9d12dc9edbfd1f2413e88814a33b631ac049bb51f"
+ dependencies = [
+  "semver",
+  "system-deps",
+diff --git a/Cargo.toml b/Cargo.toml
+index 84d7a83..023aab6 100644
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -146,3 +146,4 @@ lto = "fat"
+ [patch.crates-io]
+ smithay = { git = "https://github.com/smithay/smithay.git", rev = "8a27023" }
+ smithay-egui = { git = "https://github.com/Smithay/smithay-egui.git", rev = "6511552" }
++libdisplay-info-sys = { path = "../libdisplay-info-sys" }
+diff --git a/src/backend/render/mod.rs b/src/backend/render/mod.rs
+index 9ad6158..9cb0a79 100644
+--- a/src/backend/render/mod.rs
++++ b/src/backend/render/mod.rs
+@@ -78,10 +78,14 @@ use smithay::{
+     desktop::utils::bbox_from_surface_tree,
+     input::Seat,
+     output::{Output, OutputModeSource, OutputNoMode},
++    reexports::wayland_server::protocol::wl_surface::WlSurface,
+     utils::{
+         IsAlive, Logical, Monotonic, Physical, Point, Rectangle, Scale, Size, Time, Transform,
+     },
+-    wayland::{compositor::with_states, dmabuf::get_dmabuf, session_lock::LockSurface},
++    wayland::{
++        compositor::with_states, dmabuf::get_dmabuf, session_lock::LockSurface,
++        shell::wlr_layer::Layer,
++    },
+ };
+ 
+ #[cfg(feature = "debug")]
+@@ -125,7 +129,8 @@ impl AsMut<GlowRenderer> for RendererRef<'_> {
+     }
+ }
+ 
+-pub static CLEAR_COLOR: Color32F = Color32F::new(0.153, 0.161, 0.165, 1.0);
++/// The colour of the boot animation: no grey screen while the desktop gets ready.
++pub static CLEAR_COLOR: Color32F = Color32F::new(0.016, 0.031, 0.106, 1.0);
+ pub static OUTLINE_SHADER: &str = include_str!("./shaders/rounded_outline.frag");
+ pub static RECTANGLE_SHADER: &str = include_str!("./shaders/rounded_rectangle.frag");
+ pub static POSTPROCESS_SHADER: &str = include_str!("./shaders/offscreen.frag");
+@@ -833,6 +838,18 @@ where
+         )
+     };
+ 
++    let output_area = Rectangle::from_size(output.geometry().size.as_logical()).as_local();
++    let appearing = |surface: &WlSurface, geometry: Rectangle<i32, Local>| {
++        let (alpha, below) = shell.appearing.progress(surface, geometry, output_area);
++        let shift = Point::<i32, Physical>::from((0, (below * scale).round() as i32));
++        (alpha, shift)
++    };
++    let shifted = |geometry: Rectangle<i32, Logical>, shift: Point<i32, Physical>| {
++        let mut geometry = geometry.to_f64();
++        geometry.loc += shift.to_f64().to_logical(scale);
++        geometry
++    };
++
+     render_input_order::<()>(&shell, output, previous, current, element_filter, |stage| {
+         match stage {
+             Stage::ZoomUI => {
+@@ -859,6 +876,8 @@ where
+                 })
+                 .unwrap_or([0; 4]);
+ 
++                let (alpha, shift) = appearing(popup.wl_surface(), geometry.to_local(output));
++
+                 let namespace = output
+                     .user_data()
+                     .get::<OutputId>()
+@@ -871,10 +890,11 @@ where
+                     location
+                         .to_local(output)
+                         .as_logical()
+-                        .to_physical_precise_round(scale),
+-                    geometry.to_local(output).as_logical().to_f64(),
++                        .to_physical_precise_round(scale)
++                        + shift,
++                    shifted(geometry.to_local(output).as_logical(), shift),
+                     Scale::from(scale),
+-                    1.0,
++                    alpha,
+                     false,
+                     radii,
+                     None,
+@@ -907,6 +927,13 @@ where
+                 })
+                 .unwrap_or([0; 4]);
+ 
++                let (alpha, shift) = match layer.layer() {
++                    Layer::Top | Layer::Overlay => {
++                        appearing(layer.wl_surface(), geometry.as_local())
++                    }
++                    Layer::Background | Layer::Bottom => (1.0, Point::default()),
++                };
++
+                 let namespace = output
+                     .user_data()
+                     .get::<OutputId>()
+@@ -919,13 +946,14 @@ where
+                     location
+                         .to_local(output)
+                         .as_logical()
+-                        .to_physical_precise_round(scale),
+-                    geometry.to_f64(),
++                        .to_physical_precise_round(scale)
++                        + shift,
++                    shifted(geometry, shift),
+                     Scale::from(scale),
+-                    1.0,
++                    alpha,
+                     false,
+                     radii,
+-                    padded.to_f64(),
++                    shifted(padded, shift),
+                     blur_strength,
+                     FRAME_TIME_FILTER,
+                     &mut |elem| {
+diff --git a/src/backend/render/shaders/blur.vert b/src/backend/render/shaders/blur.vert
+new file mode 100644
+index 0000000..0be90de
+--- /dev/null
++++ b/src/backend/render/shaders/blur.vert
+@@ -0,0 +1,13 @@
++#version 300 es
++
++// How much of the texture is read, from its first corner.
++uniform vec2 extent;
++
++out vec2 v_coords;
++
++// The four corners of the viewport, without any buffer.
++void main() {
++    vec2 corner = vec2(float(gl_VertexID & 1), float(gl_VertexID >> 1));
++    v_coords = corner * extent;
++    gl_Position = vec4(corner * 2.0 - 1.0, 0.0, 1.0);
++}
+diff --git a/src/backend/render/shaders/blur_downsample.frag b/src/backend/render/shaders/blur_downsample.frag
+index 1fff752..51c06f6 100644
+--- a/src/backend/render/shaders/blur_downsample.frag
++++ b/src/backend/render/shaders/blur_downsample.frag
+@@ -1,30 +1,24 @@
+-#version 100
+-
+-//_DEFINES_
++#version 300 es
+ 
+ precision highp float;
+ 
+-varying vec2 v_coords;
++in vec2 v_coords;
++out vec4 color;
+ 
+ uniform sampler2D tex;
+ uniform vec2 half_pixel;
+ uniform float offset;
+ 
+-uniform float alpha;
+-#if defined(DEBUG_FLAGS)
+-uniform float tint;
+-#endif
+-
+ void main() {
+-    vec4 sum = texture2D(tex, v_coords) * 4.0;
+-    sum += texture2D(tex, v_coords - half_pixel * offset);
+-    sum += texture2D(tex, v_coords + half_pixel * offset);
+-    sum += texture2D(tex, v_coords + vec2(half_pixel.x, -half_pixel.y) * offset);
+-    sum += texture2D(tex, v_coords - vec2(half_pixel.x, -half_pixel.y) * offset);
++    vec4 sum = texture(tex, v_coords) * 4.0;
++    sum += texture(tex, v_coords - half_pixel * offset);
++    sum += texture(tex, v_coords + half_pixel * offset);
++    sum += texture(tex, v_coords + vec2(half_pixel.x, -half_pixel.y) * offset);
++    sum += texture(tex, v_coords - vec2(half_pixel.x, -half_pixel.y) * offset);
+ 
+     if (sum.a == 0.0) {
+-        gl_FragColor = vec4(0.0, 0.0, 0.0, 0.0);
++        color = vec4(0.0, 0.0, 0.0, 0.0);
+     } else {
+-        gl_FragColor = sum / sum.a;
++        color = sum / sum.a;
+     }
+ }
+diff --git a/src/backend/render/shaders/blur_upsample.frag b/src/backend/render/shaders/blur_upsample.frag
+index 588fcb6..13f4230 100644
+--- a/src/backend/render/shaders/blur_upsample.frag
++++ b/src/backend/render/shaders/blur_upsample.frag
+@@ -1,31 +1,27 @@
+-#version 100
++#version 300 es
+ 
+ precision highp float;
+ 
+-varying vec2 v_coords;
++in vec2 v_coords;
++out vec4 color;
+ 
+ uniform sampler2D tex;
+ uniform vec2 half_pixel;
+ uniform float offset;
+ 
+-uniform float alpha;
+-#if defined(DEBUG_FLAGS)
+-uniform float tint;
+-#endif
+-
+ void main() {
+-    vec4 sum = texture2D(tex, v_coords + vec2(-half_pixel.x * 2.0, 0.0) * offset);
+-    sum += texture2D(tex, v_coords + vec2(-half_pixel.x, half_pixel.y) * offset) * 2.0;
+-    sum += texture2D(tex, v_coords + vec2(0.0, half_pixel.y * 2.0) * offset);
+-    sum += texture2D(tex, v_coords + vec2(half_pixel.x, half_pixel.y) * offset) * 2.0;
+-    sum += texture2D(tex, v_coords + vec2(half_pixel.x * 2.0, 0.0) * offset);
+-    sum += texture2D(tex, v_coords + vec2(half_pixel.x, -half_pixel.y) * offset) * 2.0;
+-    sum += texture2D(tex, v_coords + vec2(0.0, -half_pixel.y * 2.0) * offset);
+-    sum += texture2D(tex, v_coords + vec2(-half_pixel.x, -half_pixel.y) * offset) * 2.0;
++    vec4 sum = texture(tex, v_coords + vec2(-half_pixel.x * 2.0, 0.0) * offset);
++    sum += texture(tex, v_coords + vec2(-half_pixel.x, half_pixel.y) * offset) * 2.0;
++    sum += texture(tex, v_coords + vec2(0.0, half_pixel.y * 2.0) * offset);
++    sum += texture(tex, v_coords + vec2(half_pixel.x, half_pixel.y) * offset) * 2.0;
++    sum += texture(tex, v_coords + vec2(half_pixel.x * 2.0, 0.0) * offset);
++    sum += texture(tex, v_coords + vec2(half_pixel.x, -half_pixel.y) * offset) * 2.0;
++    sum += texture(tex, v_coords + vec2(0.0, -half_pixel.y * 2.0) * offset);
++    sum += texture(tex, v_coords + vec2(-half_pixel.x, -half_pixel.y) * offset) * 2.0;
+ 
+     if (sum.a == 0.0) {
+-        gl_FragColor = vec4(0.0, 0.0, 0.0, 0.0);
++        color = vec4(0.0, 0.0, 0.0, 0.0);
+     } else {
+-        gl_FragColor = sum / sum.a;
++        color = sum / sum.a;
+     }
+ }
+diff --git a/src/backend/render/wayland/blur_effect.rs b/src/backend/render/wayland/blur_effect.rs
+index b8a7935..d650b0b 100644
+--- a/src/backend/render/wayland/blur_effect.rs
++++ b/src/backend/render/wayland/blur_effect.rs
+@@ -13,7 +13,7 @@ use smithay::{
+             element::{Element, Id, Kind, RenderElement},
+             gles::{
+                 GlesError, GlesFrame, GlesRenderer, GlesTexProgram, GlesTexture, Uniform,
+-                UniformName, UniformType, UniformValue, ffi,
++                UniformValue, ffi,
+             },
+             sync::SyncPoint,
+             utils::{CommitCounter, DamageSet},
+@@ -24,13 +24,14 @@ use smithay::{
+     },
+     wayland::compositor::SurfaceData,
+ };
+-use tracing::trace;
++use tracing::{trace, warn};
+ 
+ use crate::{
+     backend::render::{element::AsGlowRenderer, wayland::clipped_surface::ClippingShader},
+     wayland::handlers::background_effect::ComputedBlurRegionCachedState,
+ };
+ 
++pub static BLUR_VERTEX_SHADER: &str = include_str!("../shaders/blur.vert");
+ pub static BLUR_DOWNSAMPLE_SHADER: &str = include_str!("../shaders/blur_downsample.frag");
+ pub static BLUR_UPSAMPLE_SHADER: &str = include_str!("../shaders/blur_upsample.frag");
+ 
+@@ -79,30 +80,114 @@ static BLUR_PARAMS: LazyLock<Vec<BlurParameters>> = LazyLock::new(|| {
+     params
+ });
+ 
++/// One of the two programs of the blur.
++#[derive(Debug, Clone, Copy)]
++struct BlurProgram {
++    program: ffi::types::GLuint,
++    tex: ffi::types::GLint,
++    extent: ffi::types::GLint,
++    half_pixel: ffi::types::GLint,
++    offset: ffi::types::GLint,
++}
++
++/// The programs of the blur. They are used straight with GL (see `render_blur`), so that all the
++/// steps of a blur go to the graphics card in one go: a `GlesFrame` for each step costs three
++/// submissions (two fences on the textures and one at the end), more than a hundred per picture
++/// with a few translucent surfaces on the screen.
+ #[derive(Debug, Clone)]
+ pub struct BlurShaders {
+-    down: GlesTexProgram,
+-    up: GlesTexProgram,
++    /// `None` without GLES 3.0, which the copy of the screen needs as well.
++    programs: Option<(BlurProgram, BlurProgram)>,
++}
++
++impl BlurProgram {
++    /// # Safety
++    ///
++    /// The context of `gl` has to be current.
++    unsafe fn link(gl: &ffi::Gles2, fragment: &str) -> Result<BlurProgram, GlesError> {
++        unsafe fn compile(
++            gl: &ffi::Gles2,
++            kind: ffi::types::GLuint,
++            source: &str,
++        ) -> Result<ffi::types::GLuint, GlesError> {
++            unsafe {
++                let shader = gl.CreateShader(kind);
++                if shader == 0 {
++                    return Err(GlesError::CreateShaderObject);
++                }
++                gl.ShaderSource(
++                    shader,
++                    1,
++                    &source.as_ptr() as *const *const u8 as *const *const ffi::types::GLchar,
++                    &(source.len() as i32),
++                );
++                gl.CompileShader(shader);
++                let mut status = ffi::FALSE as i32;
++                gl.GetShaderiv(shader, ffi::COMPILE_STATUS, &mut status);
++                if status == ffi::FALSE as i32 {
++                    let mut log = vec![0u8; 1024];
++                    let mut len = 0;
++                    gl.GetShaderInfoLog(shader, 1024, &mut len, log.as_mut_ptr() as *mut _);
++                    log.truncate(len.max(0) as usize);
++                    warn!("Blur shader: {}", String::from_utf8_lossy(&log));
++                    gl.DeleteShader(shader);
++                    return Err(GlesError::ShaderCompileError);
++                }
++                Ok(shader)
++            }
++        }
++
++        unsafe {
++            let vertex = compile(gl, ffi::VERTEX_SHADER, BLUR_VERTEX_SHADER)?;
++            let fragment = match compile(gl, ffi::FRAGMENT_SHADER, fragment) {
++                Ok(fragment) => fragment,
++                Err(err) => {
++                    gl.DeleteShader(vertex);
++                    return Err(err);
++                }
++            };
++            let program = gl.CreateProgram();
++            gl.AttachShader(program, vertex);
++            gl.AttachShader(program, fragment);
++            gl.LinkProgram(program);
++            gl.DetachShader(program, vertex);
++            gl.DetachShader(program, fragment);
++            gl.DeleteShader(vertex);
++            gl.DeleteShader(fragment);
++
++            let mut status = ffi::FALSE as i32;
++            gl.GetProgramiv(program, ffi::LINK_STATUS, &mut status);
++            if status == ffi::FALSE as i32 {
++                gl.DeleteProgram(program);
++                return Err(GlesError::ProgramLinkError);
++            }
++
++            let uniform = |name: &std::ffi::CStr| gl.GetUniformLocation(program, name.as_ptr());
++            Ok(BlurProgram {
++                program,
++                tex: uniform(c"tex"),
++                extent: uniform(c"extent"),
++                half_pixel: uniform(c"half_pixel"),
++                offset: uniform(c"offset"),
++            })
++        }
++    }
+ }
+ 
+ impl BlurShaders {
+     pub fn compile(renderer: &mut GlesRenderer) -> Result<BlurShaders, GlesError> {
+-        let up = renderer.compile_custom_texture_shader(
+-            BLUR_UPSAMPLE_SHADER,
+-            &[
+-                UniformName::new("half_pixel", UniformType::_2f),
+-                UniformName::new("offset", UniformType::_1f),
+-            ],
+-        )?;
+-        let down = renderer.compile_custom_texture_shader(
+-            BLUR_DOWNSAMPLE_SHADER,
+-            &[
+-                UniformName::new("half_pixel", UniformType::_2f),
+-                UniformName::new("offset", UniformType::_1f),
+-            ],
+-        )?;
++        let programs = renderer.with_context(|gl| unsafe {
++            let down = BlurProgram::link(gl, BLUR_DOWNSAMPLE_SHADER)?;
++            let up = BlurProgram::link(gl, BLUR_UPSAMPLE_SHADER)?;
++            Ok::<_, GlesError>((down, up))
++        })?;
++        if let Err(err) = &programs {
++            warn!(?err, "No blur behind translucent surfaces");
++        }
+ 
+-        Ok(BlurShaders { up, down })
++        Ok(BlurShaders {
++            programs: programs.ok(),
++        })
+     }
+ 
+     pub fn get<R: AsGlowRenderer>(renderer: &R) -> Self {
+@@ -115,7 +200,8 @@ impl BlurShaders {
+     }
+ }
+ 
+-type BlurTexture<T> = Mutex<Option<T>>;
++/// The blurred picture, and the texture that every other step is drawn to.
++type BlurTextures<T> = Mutex<Option<[T; 2]>>;
+ 
+ #[derive(Debug)]
+ pub struct BlurState {
+@@ -157,6 +243,7 @@ pub struct BlurElement {
+     offset: f64,
+     passes: usize,
+     uniforms: Vec<Uniform<'static>>,
++    alpha: f32,
+ }
+ 
+ impl BlurElement {
+@@ -307,8 +394,15 @@ impl BlurElement {
+                 })
+                 .collect(),
+             uniforms,
++            alpha: 1.0,
+         }))
+     }
++
++    /// Lets the sharp background through, to fade along with what is in front.
++    pub fn with_alpha(mut self, alpha: f32) -> Self {
++        self.alpha = alpha;
++        self
++    }
+ }
+ 
+ impl Element for BlurElement {
+@@ -353,7 +447,7 @@ impl Element for BlurElement {
+     }
+ 
+     fn alpha(&self) -> f32 {
+-        1.0
++        self.alpha
+     }
+ 
+     fn kind(&self) -> Kind {
+@@ -380,54 +474,71 @@ where
+         let tex_size = self.src.to_i32_round();
+         let glow_frame = <R as AsGlowRenderer>::glow_frame_mut(frame);
+         let gles_frame = BorrowMut::<GlesFrame<'_, '_>>::borrow_mut(glow_frame);
++        let Some(programs) = self.scaling_shaders.programs else {
++            return Err(R::from_gles_error(GlesError::BlitError));
++        };
+         let mut renderer = gles_frame.renderer();
++        let context_id = renderer.as_ref().context_id();
+ 
+-        let texture_ref = cache.get_or_insert_threadsafe(BlurTexture::<R::TextureId>::default);
+-        let mut texture_entry = texture_ref.lock().unwrap();
+-        if texture_entry.as_ref().is_some_and(|tex| {
+-            tex.size() != tex_size
+-                || R::tex_to_gl(
+-                    &renderer.as_ref().context_id(),
+-                    texture_entry.as_ref().unwrap(),
+-                )
+-                .is_none()
++        let textures_ref = cache.get_or_insert_threadsafe(BlurTextures::<R::TextureId>::default);
++        let mut textures_entry = textures_ref.lock().unwrap();
++        if textures_entry.as_ref().is_some_and(|textures| {
++            textures
++                .iter()
++                .any(|tex| tex.size() != tex_size || R::tex_to_gl(&context_id, tex).is_none())
+         }) {
+-            texture_entry.take();
++            textures_entry.take();
+         }
+-        if texture_entry.is_none() {
+-            let gl_texture = renderer
+-                .as_mut()
+-                .create_buffer(Fourcc::Abgr8888, tex_size)
+-                .map_err(R::from_gles_error)?;
+-            *texture_entry = Some(R::tex_from_gl(&renderer.as_ref().context_id(), gl_texture));
++        if textures_entry.is_none() {
++            let mut create = || {
++                let texture: GlesTexture = renderer
++                    .as_mut()
++                    .create_buffer(Fourcc::Abgr8888, tex_size)
++                    .map_err(R::from_gles_error)?;
++                Ok::<_, R::Error>(R::tex_from_gl(&context_id, texture))
++            };
++            *textures_entry = Some([create()?, create()?]);
+         }
+ 
+-        let mut texture = R::tex_to_gl(
+-            &renderer.as_ref().context_id(),
+-            texture_entry.as_ref().unwrap(),
+-        )
+-        .unwrap();
+-        let mut off_texture = renderer
+-            .as_mut()
+-            .create_buffer(Fourcc::Abgr8888, tex_size)
+-            .map_err(R::from_gles_error)?;
++        let [mut texture, off_texture] = textures_entry
++            .as_ref()
++            .unwrap()
++            .each_ref()
++            .map(|tex| R::tex_to_gl(&context_id, tex).unwrap());
+         std::mem::drop(renderer);
+ 
+-        let sync = blit_from_active_fb(gles_frame, src, dst, transform, &mut texture)
+-            .map_err(R::from_gles_error)?;
+-        gles_frame.wait(&sync).map_err(R::from_gles_error)?;
+-
+-        let mut textures = [&mut texture, &mut off_texture];
+-        render_blur(
+-            gles_frame.renderer().as_mut(),
+-            &self.scaling_shaders,
+-            &mut textures,
+-            self.offset,
+-            self.passes,
+-        )
+-        .map_err(R::from_gles_error)?;
++        // A turned screen needs a drawing pass of its own to turn the copy back.
++        if transform != Transform::Normal {
++            let sync = blit_from_active_fb(gles_frame, src, dst, transform, &mut texture)
++                .map_err(R::from_gles_error)?;
++            gles_frame.wait(&sync).map_err(R::from_gles_error)?;
++        }
++        let copy = (transform == Transform::Normal).then(|| {
++            (
++                dst,
++                src.to_logical(1., Transform::Normal, &Size::default())
++                    .to_physical(1.)
++                    .to_i32_round(),
++            )
++        });
++
++        let res = gles_frame
++            .with_context(|gl| unsafe {
++                render_blur(
++                    gl,
++                    programs,
++                    [texture.tex_id(), off_texture.tex_id()],
++                    tex_size,
++                    copy,
++                    self.offset,
++                    self.passes,
++                )
++            })
++            .flatten();
++        // Puts the target, the viewport, the scissor and the blending of the frame back.
++        std::mem::drop(gles_frame.renderer());
+ 
+-        Ok(())
++        res.map_err(R::from_gles_error)
+     }
+ 
+     fn draw(
+@@ -456,12 +567,12 @@ where
+             .flat_map(|rect| damage.iter().flat_map(move |r| r.intersection(rect)))
+             .collect::<Vec<_>>();
+         let cache = cache.expect("Framebuffer element without cache?");
+-        let Some(texture) = cache.get::<BlurTexture<R::TextureId>>() else {
++        let Some(textures) = cache.get::<BlurTextures<R::TextureId>>() else {
+             return Err(R::from_gles_error(GlesError::BlitError));
+         };
+-        let texture_ref = texture.lock().unwrap();
++        let textures_ref = textures.lock().unwrap();
+ 
+-        if let Some(tex) = texture_ref.as_ref() {
++        if let Some([tex, _]) = textures_ref.as_ref() {
+             BorrowMut::<GlesFrame>::borrow_mut(<R as AsGlowRenderer>::glow_frame_mut(frame))
+                 .override_default_tex_program(self.render_shader.clone(), self.uniforms.clone());
+             frame.render_texture_from_to(
+@@ -471,7 +582,7 @@ where
+                 &damage,
+                 opaque_regions,
+                 Transform::Normal,
+-                1.0,
++                self.alpha,
+             )?;
+             BorrowMut::<GlesFrame>::borrow_mut(<R as AsGlowRenderer>::glow_frame_mut(frame))
+                 .clear_tex_program_override();
+@@ -538,15 +649,19 @@ fn blit_from_active_fb(
+             .as_mut()
+             .render(&mut fb, tex_size_phys, Transform::Normal)?;
+         frame.wait(&sync)?;
++        // The texture keeps the unscaled size, while `dst` shrinks with a scaled window,
++        // so the area to fill has to be that of the texture.
++        let target = src
++            .to_logical(1., Transform::Normal, &Size::default())
++            .to_physical(1.)
++            .to_i32_round();
+         Frame::render_texture_from_to(
+             &mut frame,
+             &tmp_texture,
+             Rectangle::from_size(dst_buffer.size.to_f64()),
+-            src.to_logical(1., Transform::Normal, &Size::default())
+-                .to_physical(1.)
+-                .to_i32_round(),
+-            &[Rectangle::from_size(dst.size)],
+-            &[Rectangle::from_size(dst.size)],
++            target,
++            &[Rectangle::from_size(target.size)],
++            &[Rectangle::from_size(target.size)],
+             transform.invert(),
+             1.0,
+         )?;
+@@ -566,140 +681,117 @@ fn blit_from_active_fb(
+     }
+ }
+ 
+-fn render_blur(
+-    renderer: &mut GlesRenderer,
+-    shaders: &BlurShaders,
+-    textures: &mut [&mut GlesTexture; 2],
++/// Copies the screen (`copy`: from where on the screen, to where in the texture) into the first
++/// texture and blurs it, going back and forth between the two textures. The result is in the first.
++///
++/// Everything happens in one context and in order, so no fence and no flush is needed in between.
++///
++/// # Safety
++///
++/// The context of `gl` has to be current, and the textures have to belong to it. The framebuffer,
++/// the viewport, the scissor test and the blending are left changed.
++unsafe fn render_blur(
++    gl: &ffi::Gles2,
++    (down, up): (BlurProgram, BlurProgram),
++    textures: [ffi::types::GLuint; 2],
++    size: Size<i32, Buffer>,
++    copy: Option<(Rectangle<i32, Physical>, Rectangle<i32, Physical>)>,
+     offset: f64,
+     passes: usize,
+ ) -> Result<(), GlesError> {
+-    for i in 0..passes {
+-        let tex_size = textures[0].size();
+-        let [src_tex, target_tex] = textures;
+-        let mut fb = renderer.bind(*target_tex)?;
+-
+-        let adjusted_tex_size = tex_size.downscale(1 << i);
+-        let target_tex_size = tex_size
+-            .downscale(1 << (i + 1))
+-            .to_logical(1, Transform::Normal)
+-            .to_physical(1);
+-        let half_pixel = [
+-            0.5 / (adjusted_tex_size.w as f32),
+-            0.5 / (adjusted_tex_size.h as f32),
+-        ];
+-
+-        let mut frame = renderer.render(
+-            &mut fb,
+-            tex_size.to_logical(1, Transform::Normal).to_physical(1),
+-            Transform::Normal,
+-        )?;
+-        frame.clear(
+-            Color32F::new(0., 0., 0., 0.),
+-            &[Rectangle::from_size(
+-                tex_size.to_logical(1, Transform::Normal).to_physical(1),
+-            )],
+-        )?;
+-        frame.with_context(|gl| unsafe {
+-            gl.TexParameteri(
+-                ffi::TEXTURE_2D,
+-                ffi::TEXTURE_WRAP_S,
+-                ffi::CLAMP_TO_EDGE as i32,
+-            );
+-            gl.TexParameteri(
++    unsafe {
++        let mut screen = 0;
++        gl.GetIntegerv(ffi::FRAMEBUFFER_BINDING, &mut screen);
++
++        gl.Disable(ffi::SCISSOR_TEST);
++        gl.Disable(ffi::BLEND);
++        gl.ClearColor(0., 0., 0., 0.);
++        gl.ActiveTexture(ffi::TEXTURE0);
++
++        let mut framebuffers = [0; 2];
++        gl.GenFramebuffers(2, framebuffers.as_mut_ptr());
++        let mut complete = true;
++        for (framebuffer, texture) in framebuffers.into_iter().zip(textures) {
++            gl.BindTexture(ffi::TEXTURE_2D, texture);
++            for (name, value) in [
++                (ffi::TEXTURE_MIN_FILTER, ffi::LINEAR),
++                (ffi::TEXTURE_MAG_FILTER, ffi::LINEAR),
++                (ffi::TEXTURE_WRAP_S, ffi::CLAMP_TO_EDGE),
++                (ffi::TEXTURE_WRAP_T, ffi::CLAMP_TO_EDGE),
++            ] {
++                gl.TexParameteri(ffi::TEXTURE_2D, name, value as i32);
++            }
++            gl.BindFramebuffer(ffi::FRAMEBUFFER, framebuffer);
++            gl.FramebufferTexture2D(
++                ffi::FRAMEBUFFER,
++                ffi::COLOR_ATTACHMENT0,
+                 ffi::TEXTURE_2D,
+-                ffi::TEXTURE_WRAP_T,
+-                ffi::CLAMP_TO_EDGE as i32,
++                texture,
++                0,
+             );
+-        })?;
+-        frame.render_texture_from_to(
+-            src_tex,
+-            Rectangle::from_size(adjusted_tex_size.to_f64()),
+-            Rectangle::from_size(target_tex_size),
+-            &[Rectangle::from_size(target_tex_size)],
+-            &[Rectangle::from_size(target_tex_size)],
+-            Transform::Normal,
+-            1.0,
+-            Some(&shaders.down),
+-            &[
+-                Uniform::new("half_pixel", half_pixel),
+-                Uniform::new("offset", (offset / (1 << i) as f64) as f32),
+-            ],
+-        )?;
+-        frame.with_context(|gl| unsafe {
+-            gl.TexParameteri(ffi::TEXTURE_2D, ffi::TEXTURE_WRAP_S, ffi::REPEAT as i32);
+-            gl.TexParameteri(ffi::TEXTURE_2D, ffi::TEXTURE_WRAP_T, ffi::REPEAT as i32);
+-        })?;
+-        let sync = frame.finish()?;
+-        std::mem::drop(fb);
+-        renderer.wait(&sync)?;
+-
+-        textures.swap(0, 1);
+-    }
++            complete &=
++                gl.CheckFramebufferStatus(ffi::FRAMEBUFFER) == ffi::FRAMEBUFFER_COMPLETE;
++        }
+ 
+-    for i in 0..passes {
+-        let tex_size = textures[0].size();
+-        let [src_tex, target_tex] = textures;
+-        let mut fb = renderer.bind(*target_tex)?;
+-
+-        let adjusted_tex_size = tex_size.downscale(1 << (passes - i));
+-        let target_tex_size = tex_size
+-            .downscale(1 << (passes - i - 1))
+-            .to_logical(1, Transform::Normal)
+-            .to_physical(1);
+-        let half_pixel = [
+-            0.5 / (adjusted_tex_size.w as f32),
+-            0.5 / (adjusted_tex_size.h as f32),
+-        ];
++        if complete {
++            if let Some((from, to)) = copy {
++                gl.BindFramebuffer(ffi::DRAW_FRAMEBUFFER, framebuffers[0]);
++                gl.BindFramebuffer(ffi::READ_FRAMEBUFFER, screen as u32);
++                gl.Clear(ffi::COLOR_BUFFER_BIT);
++                gl.BlitFramebuffer(
++                    from.loc.x,
++                    from.loc.y,
++                    from.loc.x + from.size.w,
++                    from.loc.y + from.size.h,
++                    to.loc.x,
++                    to.loc.y,
++                    to.loc.x + to.size.w,
++                    to.loc.y + to.size.h,
++                    ffi::COLOR_BUFFER_BIT,
++                    ffi::LINEAR,
++                );
++            }
++
++            // Each step down halves the picture, each step up doubles it again. There are as many
++            // of both, so the last one is drawn to the first texture.
++            for step in 0..passes * 2 {
++                let (program, read, written) = if step < passes {
++                    (down, step, step + 1)
++                } else {
++                    (up, passes * 2 - step, passes * 2 - step - 1)
++                };
++                let read_size = size.downscale(1 << read);
++                let written_size = size.downscale(1 << written);
++
++                gl.BindFramebuffer(ffi::FRAMEBUFFER, framebuffers[(step + 1) % 2]);
++                gl.BindTexture(ffi::TEXTURE_2D, textures[step % 2]);
++                // The surroundings are read as well: they count as nothing when transparent.
++                gl.Clear(ffi::COLOR_BUFFER_BIT);
++                gl.Viewport(0, 0, written_size.w, written_size.h);
++                gl.UseProgram(program.program);
++                gl.Uniform1i(program.tex, 0);
++                gl.Uniform2f(
++                    program.extent,
++                    read_size.w as f32 / size.w as f32,
++                    read_size.h as f32 / size.h as f32,
++                );
++                gl.Uniform2f(
++                    program.half_pixel,
++                    0.5 / read_size.w as f32,
++                    0.5 / read_size.h as f32,
++                );
++                gl.Uniform1f(program.offset, (offset / (1 << read) as f64) as f32);
++                gl.DrawArrays(ffi::TRIANGLE_STRIP, 0, 4);
++            }
++        }
+ 
+-        let mut frame = renderer.render(
+-            &mut fb,
+-            tex_size.to_logical(1, Transform::Normal).to_physical(1),
+-            Transform::Normal,
+-        )?;
+-        frame.clear(
+-            Color32F::new(0., 0., 0., 0.),
+-            &[Rectangle::from_size(
+-                tex_size.to_logical(1, Transform::Normal).to_physical(1),
+-            )],
+-        )?;
+-        frame.with_context(|gl| unsafe {
+-            gl.TexParameteri(
+-                ffi::TEXTURE_2D,
+-                ffi::TEXTURE_WRAP_S,
+-                ffi::CLAMP_TO_EDGE as i32,
+-            );
+-            gl.TexParameteri(
+-                ffi::TEXTURE_2D,
+-                ffi::TEXTURE_WRAP_T,
+-                ffi::CLAMP_TO_EDGE as i32,
+-            );
+-        })?;
+-        frame.render_texture_from_to(
+-            src_tex,
+-            Rectangle::from_size(adjusted_tex_size.to_f64()),
+-            Rectangle::from_size(target_tex_size),
+-            &[Rectangle::from_size(target_tex_size)],
+-            &[Rectangle::from_size(target_tex_size)],
+-            Transform::Normal,
+-            1.0,
+-            Some(&shaders.up),
+-            &[
+-                Uniform::new("half_pixel", half_pixel),
+-                Uniform::new("offset", (offset / (1 << (passes - i)) as f64) as f32),
+-            ],
+-        )?;
+-        frame.with_context(|gl| unsafe {
+-            gl.TexParameteri(ffi::TEXTURE_2D, ffi::TEXTURE_WRAP_S, ffi::REPEAT as i32);
+-            gl.TexParameteri(ffi::TEXTURE_2D, ffi::TEXTURE_WRAP_T, ffi::REPEAT as i32);
+-        })?;
+-        let sync = frame.finish()?;
+-        std::mem::drop(fb);
+-        renderer.wait(&sync)?;
++        gl.BindFramebuffer(ffi::FRAMEBUFFER, screen as u32);
++        gl.DeleteFramebuffers(2, framebuffers.as_ptr());
+ 
+-        textures.swap(0, 1);
++        if complete {
++            Ok(())
++        } else {
++            Err(GlesError::FramebufferBindingError)
++        }
+     }
+-
+-    // textures always end up the right way around with `self.texture` containing our final render,
+-    // since we render PASSES * 2 (downscale and upscale), so the number of swaps is always even.
+-    Ok(())
+ }
+diff --git a/src/backend/render/wayland/mod.rs b/src/backend/render/wayland/mod.rs
+index c2b7d4e..7b6e75c 100644
+--- a/src/backend/render/wayland/mod.rs
++++ b/src/backend/render/wayland/mod.rs
+@@ -131,6 +131,7 @@ pub fn push_render_elements_from_surface_tree<R>(
+             }
+ 
+             if let Ok(Some(elem)) = blur {
++                let elem = elem.with_alpha(alpha);
+                 if let Some(push_below) = push_below.as_mut()
+                     && passed_main
+                 {
+diff --git a/src/backend/winit.rs b/src/backend/winit.rs
+index 8f3d14c..3cdcb1b 100644
+--- a/src/backend/winit.rs
++++ b/src/backend/winit.rs
+@@ -69,9 +69,12 @@ impl WinitState {
+         ) {
+             Ok(RenderOutputResult { damage, states, .. }) => {
+                 std::mem::drop(fb);
+-                self.backend
+-                    .submit(damage.map(|x| x.as_slice()))
+-                    .with_context(|| "Failed to submit buffer for display")?;
++                // Swapping without having drawn would show an older frame and mix up the buffer ages.
++                if let Some(damage) = damage {
++                    self.backend
++                        .submit(Some(damage.as_slice()))
++                        .with_context(|| "Failed to submit buffer for display")?;
++                }
+                 state.send_frames(&self.output, None);
+                 state.update_primary_output(&self.output, &states);
+                 state.send_dmabuf_feedback(&self.output, &states, |_| None);
+diff --git a/src/input/mod.rs b/src/input/mod.rs
+index 496fa07..c062d58 100644
+--- a/src/input/mod.rs
++++ b/src/input/mod.rs
+@@ -892,6 +892,9 @@ impl State {
+ 
+                 let mut pass_event = !seat.supressed_buttons().remove(&backend_id, button);
+                 if event.state() == ButtonState::Pressed {
++                    let position = seat.get_pointer().unwrap().current_location().as_global();
++                    self.common.shell.write().openings.pressed(position);
++
+                     // change the keyboard focus unless the pointer is grabbed
+                     // We test for any matching surface type here but always use the root
+                     // (in case of a window the toplevel) surface for the focus.
+diff --git a/src/shell/closing.rs b/src/shell/closing.rs
+new file mode 100644
+index 0000000..a559ca4
+--- /dev/null
++++ b/src/shell/closing.rs
+@@ -0,0 +1,318 @@
++// SPDX-License-Identifier: GPL-3.0-only
++
++//! The last picture of a closed window, shown while it shrinks and fades away.
++
++use std::{
++    sync::{LazyLock, Mutex},
++    time::{Duration, Instant},
++};
++
++use smithay::{
++    backend::{
++        allocator::Fourcc,
++        renderer::{
++            ContextId, Offscreen, Renderer,
++            damage::{Error as DamageError, OutputDamageTracker},
++            element::{
++                Element, Id, Kind, RenderElement, texture::TextureRenderElement,
++                utils::RescaleRenderElement,
++            },
++            gles::GlesTexture,
++            utils::with_renderer_surface_state,
++        },
++    },
++    desktop::space::SpaceElement,
++    output::Output,
++    reexports::wayland_server::protocol::wl_surface::WlSurface,
++    utils::{Physical, Point, Rectangle, Size, Transform},
++};
++use tracing::warn;
++
++use super::{
++    Shell,
++    element::{CosmicMapped, CosmicMappedRenderElement},
++    opening,
++};
++use crate::{
++    backend::render::{
++        RendererRef,
++        element::AsGlowRenderer,
++        shadow::ShadowShader,
++        wayland::blur_effect::{BlurElement, BlurState},
++    },
++    state::State,
++    utils::prelude::*,
++};
++
++static CLOSE_ANIMATION_DURATION: LazyLock<Duration> = LazyLock::new(|| opening::duration(180));
++/// Size of a window at the end of its closing, relative to its size before.
++const CLOSE_SCALE: f64 = 0.9;
++/// No picture is taken of windows beyond this size, in pixels.
++const LARGEST_PICTURE: i32 = 8192;
++
++#[derive(Debug)]
++struct Picture {
++    id: Id,
++    context_id: ContextId<GlesTexture>,
++    texture: GlesTexture,
++    /// Relative to the window.
++    area: Rectangle<i32, Local>,
++    /// Whether the window let a blurred background through.
++    has_glass: bool,
++    has_shadow: bool,
++}
++
++#[derive(Debug)]
++pub struct ClosingWindow {
++    window: CosmicMapped,
++    geometry: Rectangle<i32, Local>,
++    radii: [u8; 4],
++    picture: Picture,
++    glass: Mutex<BlurState>,
++    start: Instant,
++}
++
++impl ClosingWindow {
++    pub fn is_done(&self) -> bool {
++        self.start.elapsed() >= *CLOSE_ANIMATION_DURATION
++    }
++
++    pub fn push_render_elements<R>(
++        &self,
++        renderer: &mut R,
++        output_scale: f64,
++        alpha: f32,
++        theme: &cosmic::theme::CosmicTheme,
++        push: &mut dyn FnMut(CosmicMappedRenderElement<R>),
++    ) where
++        R: AsGlowRenderer,
++        R::TextureId: Send + Clone + 'static,
++    {
++        let progress = self.start.elapsed().as_secs_f64() / CLOSE_ANIMATION_DURATION.as_secs_f64();
++        let left = (1.0 - progress).max(0.0).powi(2);
++        let alpha = alpha * left as f32;
++        let scale = CLOSE_SCALE + (1.0 - CLOSE_SCALE) * left;
++        let geometry = self.geometry.to_f64();
++        let center = geometry.loc + geometry.size.downscale(2.0).to_point();
++        let origin: Point<i32, Physical> =
++            center.as_logical().to_physical(output_scale).to_i32_round();
++
++        let area = Rectangle::new(
++            self.geometry.loc + self.picture.area.loc,
++            self.picture.area.size,
++        );
++        push(CosmicMappedRenderElement::Closing(
++            RescaleRenderElement::from_element(
++                TextureRenderElement::from_static_texture(
++                    self.picture.id.clone(),
++                    self.picture.context_id.clone(),
++                    area.loc.as_logical().to_f64().to_physical(output_scale),
++                    self.picture.texture.clone(),
++                    1,
++                    Transform::Normal,
++                    Some(alpha),
++                    None,
++                    Some(area.size.as_logical()),
++                    None,
++                    Kind::Unspecified,
++                ),
++                origin,
++                scale,
++            ),
++        ));
++
++        if self.picture.has_shadow {
++            let size = geometry.size.upscale(scale);
++            let loc = center - size.downscale(2.0).to_point();
++            push(CosmicMappedRenderElement::Overlay(ShadowShader::element(
++                renderer,
++                self.window.key(),
++                Rectangle::new(loc, size).to_i32_round(),
++                self.radii,
++                alpha,
++                output_scale,
++                theme.is_dark,
++            )));
++        }
++
++        if self.picture.has_glass {
++            match BlurElement::from_state(
++                renderer,
++                &mut self.glass.lock().unwrap(),
++                geometry.as_logical(),
++                output_scale,
++                self.radii,
++                (theme.frosted as u8 + 1) as usize,
++            ) {
++                Ok(Some(glass)) => push(CosmicMappedRenderElement::ClosingGlass(
++                    RescaleRenderElement::from_element(glass.with_alpha(alpha), origin, scale),
++                )),
++                Ok(None) => {}
++                Err(err) => warn!("Failed to blur behind a closing window: {}", err),
++            }
++        }
++    }
++}
++
++fn take_picture<R>(
++    renderer: &mut R,
++    window: &CosmicMapped,
++    scale: f64,
++) -> Result<Option<Picture>, R::Error>
++where
++    R: AsGlowRenderer,
++    R::TextureId: Send + Clone + 'static,
++    CosmicMappedRenderElement<R>: RenderElement<R>,
++{
++    let bbox = window.bbox();
++    let size: Size<i32, Physical> = bbox.size.to_f64().to_physical(scale).to_i32_ceil();
++    if size.is_empty() || size.w.max(size.h) > LARGEST_PICTURE {
++        return Ok(None);
++    }
++
++    let loc = Point::default() - bbox.loc.to_physical_precise_round(scale);
++    let mut elements = Vec::new();
++    let mut below = Vec::new();
++    window.push_render_elements(
++        renderer,
++        loc,
++        None,
++        scale.into(),
++        1.0,
++        None,
++        None,
++        &mut |elem| elements.push(elem),
++        &mut |elem| below.push(elem),
++    );
++    elements.append(&mut below);
++    let count = elements.len();
++    elements.retain(|elem: &CosmicMappedRenderElement<R>| !elem.is_framebuffer_effect());
++    if elements.is_empty() {
++        return Ok(None);
++    }
++    let has_glass = elements.len() < count;
++
++    let mut texture = Offscreen::<GlesTexture>::create_buffer(
++        renderer,
++        Fourcc::Abgr8888,
++        size.to_logical(1).to_buffer(1, Transform::Normal),
++    )?;
++    let sync = {
++        let mut target = renderer.bind(&mut texture)?;
++        OutputDamageTracker::new(size, scale, Transform::Normal)
++            .render_output(renderer, &mut target, 0, &elements, [0.0; 4])
++            .map(|result| result.sync)
++            .map_err(|err| match err {
++                DamageError::Rendering(err) => err,
++                DamageError::OutputNoMode(_) => unreachable!(),
++            })?
++    };
++    renderer.wait(&sync)?;
++
++    let mut area = bbox.as_local();
++    area.loc -= window.geometry().loc.as_local();
++    Ok(Some(Picture {
++        id: Id::new(),
++        context_id: renderer.glow_renderer().context_id(),
++        texture,
++        area,
++        has_glass,
++        has_shadow: window.has_shadow(),
++    }))
++}
++
++impl Shell {
++    /// The floating window made of `surface` and where it is, if it is on screen and not already
++    /// fading out.
++    fn floating_window_on_screen(
++        &self,
++        surface: &WlSurface,
++    ) -> Option<(CosmicMapped, Rectangle<i32, Local>, Output)> {
++        self.workspaces.sets.iter().find_map(|(output, set)| {
++            [
++                Some(&set.sticky_layer),
++                set.workspaces.get(set.active).map(|w| &w.floating_layer),
++            ]
++            .into_iter()
++            .flatten()
++            .find_map(|layer| {
++                let window = layer.mapped().find(|mapped| {
++                    let mut windows = mapped.windows();
++                    windows.next().is_some_and(|(s, _)| &s == surface) && windows.next().is_none()
++                })?;
++                if layer
++                    .closing
++                    .iter()
++                    .any(|closing| &closing.window == window)
++                {
++                    return None;
++                }
++                let geometry = layer.element_geometry(window)?;
++                Some((window.clone(), geometry, output.clone()))
++            })
++        })
++    }
++}
++
++impl State {
++    /// Lets a window fade out. Has to be called while its last contents are still there.
++    pub fn animate_closing(&mut self, surface: &WlSurface) {
++        if !with_renderer_surface_state(surface, |state| state.buffer().is_some()).unwrap_or(false)
++        {
++            return;
++        }
++        let Some((window, geometry, output)) =
++            self.common.shell.read().floating_window_on_screen(surface)
++        else {
++            return;
++        };
++
++        let scale = output.current_scale().fractional_scale();
++        let picture = self
++            .backend
++            .offscreen_renderer(|kms| {
++                kms.target_node_for_output(&output)
++                    .or(*kms.primary_node.read().unwrap())
++            })
++            .map_err(anyhow::Error::from)
++            .and_then(|renderer| match renderer {
++                RendererRef::Glow(renderer) => {
++                    take_picture(renderer, &window, scale).map_err(Into::into)
++                }
++                RendererRef::GlMulti(mut renderer) => {
++                    take_picture(&mut renderer, &window, scale).map_err(Into::into)
++                }
++            });
++        let picture = match picture {
++            Ok(Some(picture)) => picture,
++            Ok(None) => return,
++            Err(err) => {
++                warn!(?err, "Failed to keep a picture of a closing window");
++                return;
++            }
++        };
++
++        let radii = if window.is_maximized(false) {
++            [0; 4]
++        } else {
++            window.corner_radius(geometry.size.as_logical(), 0)
++        };
++        let mut shell = self.common.shell.write();
++        if let Some(layer) = shell
++            .workspaces
++            .floating_layers_mut()
++            .find(|layer| layer.mapped().any(|mapped| mapped == &window))
++        {
++            layer.closing.push(ClosingWindow {
++                window,
++                geometry,
++                radii,
++                picture,
++                glass: Mutex::new(BlurState::default()),
++                start: Instant::now(),
++            });
++        }
++        std::mem::drop(shell);
++        self.backend.schedule_render(&output);
++    }
++}
+diff --git a/src/shell/element/mod.rs b/src/shell/element/mod.rs
+index c7e799b..21fce49 100644
+--- a/src/shell/element/mod.rs
++++ b/src/shell/element/mod.rs
+@@ -61,8 +61,9 @@ pub mod swap_indicator;
+ 
+ #[cfg(feature = "debug")]
+ use egui_plot::{Corner, Legend, Plot, PlotPoints, Polygon};
+-#[cfg(feature = "debug")]
+ use smithay::backend::renderer::{element::texture::TextureRenderElement, gles::GlesTexture};
++
++use crate::backend::render::wayland::blur_effect::BlurElement;
+ #[cfg(feature = "debug")]
+ use smithay::desktop::WindowSurface;
+ #[cfg(feature = "debug")]
+@@ -106,6 +107,8 @@ pub struct CosmicMapped {
+     pub last_geometry: Arc<Mutex<Option<Rectangle<i32, Local>>>>,
+     pub moved_since_mapped: Arc<AtomicBool>,
+     pub floating_tiled: Arc<Mutex<Option<TiledCorners>>>,
++    /// Givre: see `Shell::follow_fixed_size`
++    pub fixed_size: Arc<Mutex<Option<Size<i32, Logical>>>>,
+     //sticky
+     pub previous_layer: Arc<Mutex<Option<ManagedLayer>>>,
+ 
+@@ -442,6 +445,17 @@ impl CosmicMapped {
+         }
+     }
+ 
++    /// Givre: the size asked for last, when the window has not drawn it yet.
++    pub fn awaited_size(&self) -> Option<Size<i32, Logical>> {
++        match &self.element {
++            CosmicMappedInternal::Stack(s) => (!self.latest_size_committed())
++                .then(|| s.pending_size())
++                .flatten(),
++            CosmicMappedInternal::Window(w) => w.awaited_size(),
++            _ => unreachable!(),
++        }
++    }
++
+     pub fn last_server_size(&self) -> Option<Size<i32, Logical>> {
+         match &self.element {
+             CosmicMappedInternal::Stack(s) => s.last_server_size(),
+@@ -638,6 +652,14 @@ impl CosmicMapped {
+         }
+     }
+ 
++    pub fn has_shadow(&self) -> bool {
++        match &self.element {
++            CosmicMappedInternal::Window(w) => w.has_shadow(),
++            CosmicMappedInternal::Stack(_) => !self.is_maximized(false),
++            _ => unreachable!(),
++        }
++    }
++
+     pub fn shadow_render_element<R, C>(
+         &self,
+         renderer: &mut R,
+@@ -1079,6 +1101,7 @@ impl From<CosmicWindow> for CosmicMapped {
+             last_geometry: Arc::new(Mutex::new(None)),
+             moved_since_mapped: Arc::new(AtomicBool::new(false)),
+             floating_tiled: Arc::new(Mutex::new(None)),
++            fixed_size: Arc::new(Mutex::new(None)),
+             previous_layer: Arc::new(Mutex::new(None)),
+             #[cfg(feature = "debug")]
+             debug: Arc::new(Mutex::new(None)),
+@@ -1096,6 +1119,7 @@ impl From<CosmicStack> for CosmicMapped {
+             last_geometry: Arc::new(Mutex::new(None)),
+             moved_since_mapped: Arc::new(AtomicBool::new(false)),
+             floating_tiled: Arc::new(Mutex::new(None)),
++            fixed_size: Arc::new(Mutex::new(None)),
+             previous_layer: Arc::new(Mutex::new(None)),
+             #[cfg(feature = "debug")]
+             debug: Arc::new(Mutex::new(None)),
+@@ -1134,6 +1158,8 @@ where
+     FocusIndicator(PixelShaderElement),
+     Overlay(PixelShaderElement),
+     StackHoverIndicator(IcedRenderElement<R>),
++    Closing(RescaleRenderElement<TextureRenderElement<GlesTexture>>),
++    ClosingGlass(RescaleRenderElement<BlurElement>),
+     #[cfg(feature = "debug")]
+     Egui(TextureRenderElement<GlesTexture>),
+ }
+@@ -1157,6 +1183,8 @@ where
+             CosmicMappedRenderElement::FocusIndicator(elem) => elem.id(),
+             CosmicMappedRenderElement::Overlay(elem) => elem.id(),
+             CosmicMappedRenderElement::StackHoverIndicator(elem) => elem.id(),
++            CosmicMappedRenderElement::Closing(elem) => elem.id(),
++            CosmicMappedRenderElement::ClosingGlass(elem) => elem.id(),
+             #[cfg(feature = "debug")]
+             CosmicMappedRenderElement::Egui(elem) => elem.id(),
+         }
+@@ -1176,6 +1204,8 @@ where
+             CosmicMappedRenderElement::FocusIndicator(elem) => elem.current_commit(),
+             CosmicMappedRenderElement::Overlay(elem) => elem.current_commit(),
+             CosmicMappedRenderElement::StackHoverIndicator(elem) => elem.current_commit(),
++            CosmicMappedRenderElement::Closing(elem) => elem.current_commit(),
++            CosmicMappedRenderElement::ClosingGlass(elem) => elem.current_commit(),
+             #[cfg(feature = "debug")]
+             CosmicMappedRenderElement::Egui(elem) => elem.current_commit(),
+         }
+@@ -1195,6 +1225,8 @@ where
+             CosmicMappedRenderElement::FocusIndicator(elem) => elem.src(),
+             CosmicMappedRenderElement::Overlay(elem) => elem.src(),
+             CosmicMappedRenderElement::StackHoverIndicator(elem) => elem.src(),
++            CosmicMappedRenderElement::Closing(elem) => elem.src(),
++            CosmicMappedRenderElement::ClosingGlass(elem) => elem.src(),
+             #[cfg(feature = "debug")]
+             CosmicMappedRenderElement::Egui(elem) => elem.src(),
+         }
+@@ -1214,6 +1246,8 @@ where
+             CosmicMappedRenderElement::FocusIndicator(elem) => elem.geometry(scale),
+             CosmicMappedRenderElement::Overlay(elem) => elem.geometry(scale),
+             CosmicMappedRenderElement::StackHoverIndicator(elem) => elem.geometry(scale),
++            CosmicMappedRenderElement::Closing(elem) => elem.geometry(scale),
++            CosmicMappedRenderElement::ClosingGlass(elem) => elem.geometry(scale),
+             #[cfg(feature = "debug")]
+             CosmicMappedRenderElement::Egui(elem) => elem.geometry(scale),
+         }
+@@ -1233,6 +1267,8 @@ where
+             CosmicMappedRenderElement::FocusIndicator(elem) => elem.location(scale),
+             CosmicMappedRenderElement::Overlay(elem) => elem.location(scale),
+             CosmicMappedRenderElement::StackHoverIndicator(elem) => elem.location(scale),
++            CosmicMappedRenderElement::Closing(elem) => elem.location(scale),
++            CosmicMappedRenderElement::ClosingGlass(elem) => elem.location(scale),
+             #[cfg(feature = "debug")]
+             CosmicMappedRenderElement::Egui(elem) => elem.location(scale),
+         }
+@@ -1252,6 +1288,8 @@ where
+             CosmicMappedRenderElement::FocusIndicator(elem) => elem.transform(),
+             CosmicMappedRenderElement::Overlay(elem) => elem.transform(),
+             CosmicMappedRenderElement::StackHoverIndicator(elem) => elem.transform(),
++            CosmicMappedRenderElement::Closing(elem) => elem.transform(),
++            CosmicMappedRenderElement::ClosingGlass(elem) => elem.transform(),
+             #[cfg(feature = "debug")]
+             CosmicMappedRenderElement::Egui(elem) => elem.transform(),
+         }
+@@ -1277,6 +1315,8 @@ where
+             CosmicMappedRenderElement::StackHoverIndicator(elem) => {
+                 elem.damage_since(scale, commit)
+             }
++            CosmicMappedRenderElement::Closing(elem) => elem.damage_since(scale, commit),
++            CosmicMappedRenderElement::ClosingGlass(elem) => elem.damage_since(scale, commit),
+             #[cfg(feature = "debug")]
+             CosmicMappedRenderElement::Egui(elem) => elem.damage_since(scale, commit),
+         }
+@@ -1296,6 +1336,8 @@ where
+             CosmicMappedRenderElement::FocusIndicator(elem) => elem.opaque_regions(scale),
+             CosmicMappedRenderElement::Overlay(elem) => elem.opaque_regions(scale),
+             CosmicMappedRenderElement::StackHoverIndicator(elem) => elem.opaque_regions(scale),
++            CosmicMappedRenderElement::Closing(elem) => elem.opaque_regions(scale),
++            CosmicMappedRenderElement::ClosingGlass(elem) => elem.opaque_regions(scale),
+             #[cfg(feature = "debug")]
+             CosmicMappedRenderElement::Egui(elem) => elem.opaque_regions(scale),
+         }
+@@ -1315,6 +1357,8 @@ where
+             CosmicMappedRenderElement::FocusIndicator(elem) => elem.alpha(),
+             CosmicMappedRenderElement::Overlay(elem) => elem.alpha(),
+             CosmicMappedRenderElement::StackHoverIndicator(elem) => elem.alpha(),
++            CosmicMappedRenderElement::Closing(elem) => elem.alpha(),
++            CosmicMappedRenderElement::ClosingGlass(elem) => elem.alpha(),
+             #[cfg(feature = "debug")]
+             CosmicMappedRenderElement::Egui(elem) => elem.alpha(),
+         }
+@@ -1334,6 +1378,8 @@ where
+             CosmicMappedRenderElement::FocusIndicator(elem) => elem.kind(),
+             CosmicMappedRenderElement::Overlay(elem) => elem.kind(),
+             CosmicMappedRenderElement::StackHoverIndicator(elem) => elem.kind(),
++            CosmicMappedRenderElement::Closing(elem) => elem.kind(),
++            CosmicMappedRenderElement::ClosingGlass(elem) => elem.kind(),
+             #[cfg(feature = "debug")]
+             CosmicMappedRenderElement::Egui(elem) => elem.kind(),
+         }
+@@ -1353,6 +1399,8 @@ where
+             CosmicMappedRenderElement::FocusIndicator(elem) => elem.is_framebuffer_effect(),
+             CosmicMappedRenderElement::Overlay(elem) => elem.is_framebuffer_effect(),
+             CosmicMappedRenderElement::StackHoverIndicator(elem) => elem.is_framebuffer_effect(),
++            CosmicMappedRenderElement::Closing(elem) => elem.is_framebuffer_effect(),
++            CosmicMappedRenderElement::ClosingGlass(elem) => elem.is_framebuffer_effect(),
+             #[cfg(feature = "debug")]
+             CosmicMappedRenderElement::Egui(elem) => elem.is_framebuffer_effect(),
+         }
+@@ -1431,6 +1479,19 @@ where
+             CosmicMappedRenderElement::StackHoverIndicator(elem) => {
+                 elem.draw(frame, src, dst, damage, opaque_regions, cache)
+             }
++            CosmicMappedRenderElement::Closing(elem) => RenderElement::<GlowRenderer>::draw(
++                elem,
++                R::glow_frame_mut(frame),
++                src,
++                dst,
++                damage,
++                opaque_regions,
++                cache,
++            )
++            .map_err(R::from_gles_error),
++            CosmicMappedRenderElement::ClosingGlass(elem) => {
++                RenderElement::<R>::draw(elem, frame, src, dst, damage, opaque_regions, cache)
++            }
+             #[cfg(feature = "debug")]
+             CosmicMappedRenderElement::Egui(elem) => {
+                 let glow_frame = R::glow_frame_mut(frame);
+@@ -1470,6 +1531,10 @@ where
+             CosmicMappedRenderElement::StackHoverIndicator(elem) => {
+                 elem.underlying_storage(renderer)
+             }
++            CosmicMappedRenderElement::Closing(elem) => {
++                elem.underlying_storage(renderer.glow_renderer_mut())
++            }
++            CosmicMappedRenderElement::ClosingGlass(elem) => elem.underlying_storage(renderer),
+             #[cfg(feature = "debug")]
+             CosmicMappedRenderElement::Egui(elem) => {
+                 let glow_renderer = renderer.glow_renderer_mut();
+@@ -1543,6 +1608,19 @@ where
+             CosmicMappedRenderElement::StackHoverIndicator(elem) => {
+                 elem.capture_framebuffer(frame, src, dst, cache)
+             }
++            CosmicMappedRenderElement::Closing(elem) => {
++                RenderElement::<GlowRenderer>::capture_framebuffer(
++                    elem,
++                    R::glow_frame_mut(frame),
++                    src,
++                    dst,
++                    cache,
++                )
++                .map_err(R::from_gles_error)
++            }
++            CosmicMappedRenderElement::ClosingGlass(elem) => {
++                RenderElement::<R>::capture_framebuffer(elem, frame, src, dst, cache)
++            }
+             #[cfg(feature = "debug")]
+             CosmicMappedRenderElement::Egui(elem) => {
+                 let glow_frame = R::glow_frame_mut(frame);
+diff --git a/src/shell/element/surface.rs b/src/shell/element/surface.rs
+index 8dfefcc..df3ff3a 100644
+--- a/src/shell/element/surface.rs
++++ b/src/shell/element/surface.rs
+@@ -260,6 +260,23 @@ impl CosmicSurface {
+         }
+     }
+ 
++    /// Givre: the size asked for last, when the window has not drawn it yet.
++    pub fn awaited_size(&self) -> Option<Size<i32, Logical>> {
++        match self.0.underlying_surface() {
++            WindowSurface::Wayland(_) => (!self.latest_size_committed())
++                .then(|| self.pending_size())
++                .flatten(),
++            WindowSurface::X11(surface) => surface
++                .buffered_configure()
++                .or_else(|| surface.pending_configure())
++                .or_else(|| {
++                    Some(surface.last_configure()).filter(|last| last.size != surface.bbox().size)
++                })
++                .map(|rect| (rect - surface.frame_extents()).size),
++        }
++        .filter(|size| size.w > 0 && size.h > 0)
++    }
++
+     pub fn has_pending_changes(&self) -> bool {
+         match self.0.underlying_surface() {
+             WindowSurface::Wayland(toplevel) => toplevel.has_pending_changes(),
+diff --git a/src/shell/element/window.rs b/src/shell/element/window.rs
+index 7550210..b457949 100644
+--- a/src/shell/element/window.rs
++++ b/src/shell/element/window.rs
+@@ -219,6 +219,17 @@ impl CosmicWindow {
+         })
+     }
+ 
++    /// Givre: see `CosmicSurface::awaited_size`
++    pub fn awaited_size(&self) -> Option<Size<i32, Logical>> {
++        self.0.with_program(|p| {
++            let mut size = p.window.awaited_size()?;
++            if p.has_ssd(true) {
++                size.h += SSD_HEIGHT;
++            }
++            Some(size)
++        })
++    }
++
+     pub fn last_server_size(&self) -> Option<Size<i32, Logical>> {
+         self.0.with_program(|p| {
+             let mut size = p.window.last_server_size()?;
+@@ -376,6 +387,17 @@ impl CosmicWindow {
+         })
+     }
+ 
++    pub fn has_shadow(&self) -> bool {
++        self.0.with_program(|p| {
++            !p.window.is_maximized(false)
++                && if p.is_tiled() {
++                    p.appearance_conf.shadow_tiled_windows
++                } else {
++                    p.appearance_conf.clip_floating_windows || p.has_ssd(false)
++                }
++        })
++    }
++
+     pub fn shadow_render_element<R, C>(
+         &self,
+         renderer: &mut R,
+diff --git a/src/shell/layout/floating/mod.rs b/src/shell/layout/floating/mod.rs
+index da54445..f393793 100644
+--- a/src/shell/layout/floating/mod.rs
++++ b/src/shell/layout/floating/mod.rs
+@@ -2,7 +2,10 @@
+ 
+ use std::{
+     collections::{HashMap, VecDeque},
+-    sync::atomic::{AtomicBool, Ordering},
++    sync::{
++        LazyLock, OnceLock,
++        atomic::{AtomicBool, Ordering},
++    },
+     time::{Duration, Instant},
+ };
+ 
+@@ -32,6 +35,7 @@ use crate::{
+     backend::render::{IndicatorShader, Key, Usage, element::AsGlowRenderer},
+     shell::{
+         CosmicSurface, Direction, ManagedLayer, MoveResult, ResizeMode,
++        closing::ClosingWindow,
+         element::{
+             CosmicMapped, CosmicMappedRenderElement, CosmicWindow, MaximizedState,
+             resize_indicator::ResizeIndicator,
+@@ -43,6 +47,7 @@ use crate::{
+             target::{KeyboardFocusTarget, PointerFocusTarget},
+         },
+         grabs::{GrabStartData, ReleaseMode, ResizeEdge},
++        opening,
+     },
+     state::State,
+     utils::{prelude::*, tween::EaseRectangle},
+@@ -56,6 +61,14 @@ pub const ANIMATION_DURATION: Duration = Duration::from_millis(200);
+ pub const MINIMIZE_ANIMATION_DURATION: Duration = Duration::from_millis(320);
+ const SHAKE_ANIMATION_DURATION: Duration = Duration::from_millis(320);
+ const SHAKE_AMPLITUDE: f32 = 10.0;
++static OPEN_ANIMATION_DURATION: LazyLock<Duration> = LazyLock::new(|| opening::duration(280));
++/// A window that is not drawn (other workspace) gives up its opening after this.
++const OPEN_ANIMATION_PATIENCE: Duration = Duration::from_secs(1);
++/// Part of the opening after which the window is fully opaque.
++const OPEN_FADE: f64 = 0.22;
++/// Size of an opening window at first, relative to its final size.
++const OPEN_SCALE_FROM_PRESS: f64 = 0.1;
++const OPEN_SCALE_IN_PLACE: f64 = 0.92;
+ 
+ #[derive(Debug, Default)]
+ pub struct FloatingLayout {
+@@ -65,6 +78,7 @@ pub struct FloatingLayout {
+     animations: HashMap<CosmicMapped, Animation>,
+     hovered_stack: Option<(CosmicMapped, Rectangle<i32, Local>)>,
+     dirty: AtomicBool,
++    pub closing: Vec<ClosingWindow>,
+     pub theme: cosmic::Theme,
+     pub appearance: AppearanceConfig,
+ }
+@@ -89,21 +103,58 @@ enum Animation {
+         start: Instant,
+         geometry: Rectangle<i32, Local>,
+     },
++    Open {
++        mapped_at: Instant,
++        /// Set by the first frame, so that a busy app start doesn't swallow the animation.
++        start: OnceLock<Instant>,
++        /// Where the user pressed to get the window.
++        from: Option<Point<f64, Local>>,
++    },
++}
++
++/// Where a window goes when there is no other one to put it next to.
++fn first_position(size: Size<i32, Local>, zone: Rectangle<i32, Local>) -> Point<i32, Local> {
++    (
++        zone.loc.x + zone.size.w / 2 - size.w / 2,
++        zone.loc.y + (zone.size.h / 2 - size.h / 2).min(zone.size.h / 8),
++    )
++        .into()
++}
++
++/// Critically damped spring: leaves gently, travels fast, settles without a bounce.
++fn settle(progress: f64) -> f64 {
++    const STIFFNESS: f64 = 7.5;
++    let travelled = |t: f64| 1.0 - (1.0 + STIFFNESS * t) * (-STIFFNESS * t).exp();
++    travelled(progress) / travelled(1.0)
++}
++
++/// Progress of an opening that starts with the first call.
++fn opening_progress(start: &OnceLock<Instant>) -> f64 {
++    let elapsed = start.get_or_init(Instant::now).elapsed();
++    (elapsed.as_secs_f64() / OPEN_ANIMATION_DURATION.as_secs_f64()).min(1.0)
+ }
+ 
+ impl Animation {
+-    fn start(&self) -> &Instant {
++    fn is_done(&self) -> bool {
+         match self {
+-            Animation::Tiled { start, .. } => start,
+-            Animation::Minimize { start, .. } => start,
+-            Animation::Unminimize { start, .. } => start,
+-            Animation::Shake { start, .. } => start,
++            Animation::Tiled { start, .. } => start.elapsed() >= ANIMATION_DURATION,
++            Animation::Minimize { start, .. } | Animation::Unminimize { start, .. } => {
++                start.elapsed() >= MINIMIZE_ANIMATION_DURATION
++            }
++            Animation::Shake { start, .. } => start.elapsed() >= SHAKE_ANIMATION_DURATION,
++            Animation::Open {
++                mapped_at, start, ..
++            } => match start.get() {
++                Some(start) => start.elapsed() >= *OPEN_ANIMATION_DURATION,
++                None => mapped_at.elapsed() >= OPEN_ANIMATION_PATIENCE,
++            },
+         }
+     }
+ 
+     fn alpha(&self) -> f32 {
+         match self {
+             Animation::Tiled { .. } | Animation::Shake { .. } => 1.0,
++            Animation::Open { start, .. } => (opening_progress(start) / OPEN_FADE).min(1.0) as f32,
+             Animation::Minimize { start, .. } => {
+                 let percentage = Instant::now()
+                     .duration_since(*start)
+@@ -123,18 +174,20 @@ impl Animation {
+         }
+     }
+ 
+-    fn previous_geometry(&self) -> &Rectangle<i32, Local> {
++    /// Where the window is laid out, before it gets moved and scaled to `geometry()`.
++    fn layout_geometry(&self, current_geometry: Rectangle<i32, Local>) -> Rectangle<i32, Local> {
+         match self {
+             Animation::Tiled {
+                 previous_geometry, ..
+-            } => previous_geometry,
+-            Animation::Minimize {
++            }
++            | Animation::Minimize {
+                 previous_geometry, ..
+-            } => previous_geometry,
+-            Animation::Unminimize {
++            }
++            | Animation::Unminimize {
+                 previous_geometry, ..
+-            } => previous_geometry,
+-            Animation::Shake { geometry, .. } => geometry,
++            } => *previous_geometry,
++            Animation::Shake { geometry, .. } => *geometry,
++            Animation::Open { .. } => current_geometry,
+         }
+     }
+ 
+@@ -145,7 +198,20 @@ impl Animation {
+         tiled_state: Option<&TiledCorners>,
+         gaps: (i32, i32),
+     ) -> Rectangle<i32, Local> {
+-        let (duration, target_rect) = match self {
++        let (start, duration, target_rect) = match self {
++            Animation::Open { start, from, .. } => {
++                let progress = settle(opening_progress(start));
++                let target = current_geometry.to_f64();
++                let center = target.loc + target.size.downscale(2.0).to_point();
++                let (from, scale) = match from {
++                    Some(from) => (*from, OPEN_SCALE_FROM_PRESS),
++                    None => (center, OPEN_SCALE_IN_PLACE),
++                };
++                let size = target.size.upscale(scale + (1.0 - scale) * progress);
++                let center = from + (center - from).upscale(progress);
++                return Rectangle::new(center - size.downscale(2.0).to_point(), size)
++                    .to_i32_round();
++            }
+             Animation::Shake { start, geometry } => {
+                 let progress = Instant::now()
+                     .duration_since(*start)
+@@ -162,12 +228,16 @@ impl Animation {
+                 return geometry;
+             }
+             Animation::Minimize {
+-                target_geometry, ..
++                start,
++                target_geometry,
++                ..
+             }
+             | Animation::Unminimize {
+-                target_geometry, ..
+-            } => (MINIMIZE_ANIMATION_DURATION, *target_geometry),
+-            Animation::Tiled { .. } => {
++                start,
++                target_geometry,
++                ..
++            } => (start, MINIMIZE_ANIMATION_DURATION, *target_geometry),
++            Animation::Tiled { start, .. } => {
+                 let target_geometry = if let Some(target_rect) =
+                     tiled_state.map(|state| state.relative_geometry(output_geometry, gaps))
+                 {
+@@ -175,14 +245,11 @@ impl Animation {
+                 } else {
+                     current_geometry
+                 };
+-                (ANIMATION_DURATION, target_geometry)
++                (start, ANIMATION_DURATION, target_geometry)
+             }
+         };
+-        let previous_rect = *self.previous_geometry();
+-        let start = *self.start();
+-        let now = Instant::now();
+-        let progress =
+-            now.duration_since(start).min(duration).as_secs_f64() / duration.as_secs_f64();
++        let previous_rect = self.layout_geometry(current_geometry);
++        let progress = start.elapsed().min(duration).as_secs_f64() / duration.as_secs_f64();
+ 
+         ease(
+             EaseInOutCubic,
+@@ -411,7 +478,8 @@ impl FloatingLayout {
+                     }
+                     Animation::Minimize { .. }
+                     | Animation::Tiled { .. }
+-                    | Animation::Shake { .. } => {}
++                    | Animation::Shake { .. }
++                    | Animation::Open { .. } => {}
+                 }
+             } else {
+                 self.animations.insert(
+@@ -634,13 +702,7 @@ impl FloatingLayout {
+                         Point::<i32, Logical>::from((geometry.loc.x as i32, geometry.loc.y as i32))
+                     })
+                     .unwrap_or_else(|| {
+-                        (
+-                            output_geometry.loc.x + output_geometry.size.w / 2 - win_geo.size.w / 2,
+-                            output_geometry.loc.y
+-                                + (output_geometry.size.h / 2 - win_geo.size.h / 2)
+-                                    .min(output_geometry.size.h / 8),
+-                        )
+-                            .into()
++                        first_position(win_geo.size, output_geometry.as_local()).as_logical()
+                     })
+                     .as_local();
+ 
+@@ -789,6 +851,49 @@ impl FloatingLayout {
+         self.space.element_geometry(elem).map(RectExt::as_local)
+     }
+ 
++    /// Givre: where a window is, with the size asked for last even when it has not drawn it
++    /// yet (`element_geometry` gives the size that is still on the screen).
++    pub fn asked_geometry(&self, elem: &CosmicMapped) -> Option<Rectangle<i32, Local>> {
++        let mut geometry = self.element_geometry(elem)?;
++        if let Some(size) = elem.awaited_size() {
++            geometry.size = size.as_local();
++        }
++        Some(geometry)
++    }
++
++    /// Givre: see `Shell::follow_fixed_size`
++    pub fn follow_fixed_size(&mut self, mapped: &CosmicMapped, size: Size<i32, Local>) {
++        let Some(asked) = self.asked_geometry(mapped) else {
++            return;
++        };
++        if asked.size == size
++            || mapped.floating_tiled.lock().unwrap().is_some()
++            || mapped.resize_state.lock().unwrap().is_some()
++        {
++            return;
++        }
++
++        let output = self.space.outputs().next().unwrap().clone();
++        let zone = layer_map_for_output(&output)
++            .non_exclusive_zone()
++            .as_local();
++        if size.w > zone.size.w || size.h > zone.size.h {
++            return;
++        }
++
++        let position = if mapped.moved_since_mapped.load(Ordering::SeqCst) {
++            asked.loc
++        } else if asked.loc == first_position(asked.size, zone) {
++            first_position(size, zone)
++        } else {
++            centered_on(size, asked, zone)
++        };
++        mapped.set_geometry(Rectangle::new(position, size).to_global(&output));
++        mapped.configure();
++        self.space.relocate_element(mapped, position.as_logical());
++        self.space.refresh();
++    }
++
+     pub fn popup_element_under(
+         &self,
+         location: Point<f64, Local>,
+@@ -1394,7 +1499,10 @@ impl FloatingLayout {
+             .into_iter()
+         {
+             mapped.set_bounds(geometry.size.as_logical());
+-            let prev = self.space.element_geometry(&mapped).map(RectExt::as_local);
++            // Givre: a size asked for a moment ago, that the window has not drawn yet, must not
++            // be undone by the one still on the screen. Without this a window that opens while
++            // the dock changes stays too large and goes under it.
++            let prev = self.asked_geometry(&mapped);
+ 
+             let window_geometry = if mapped.is_maximized(true) {
+                 geometry
+@@ -1455,24 +1563,34 @@ impl FloatingLayout {
+     }
+ 
+     pub fn animations_going(&self) -> bool {
+-        self.dirty.swap(false, Ordering::SeqCst) || !self.animations.is_empty()
++        self.dirty.swap(false, Ordering::SeqCst)
++            || !self.animations.is_empty()
++            || !self.closing.is_empty()
+     }
+ 
+     pub fn update_animation_state(&mut self) {
+-        let was_empty = self.animations.is_empty();
+-        self.animations.retain(|_, anim| {
+-            let duration = match anim {
+-                Animation::Tiled { .. } => ANIMATION_DURATION,
+-                Animation::Shake { .. } => SHAKE_ANIMATION_DURATION,
+-                _ => MINIMIZE_ANIMATION_DURATION,
+-            };
+-            Instant::now().duration_since(*anim.start()) < duration
+-        });
+-        if self.animations.is_empty() != was_empty {
++        let running = self.animations.len() + self.closing.len();
++        self.animations.retain(|_, anim| !anim.is_done());
++        self.closing.retain(|window| !window.is_done());
++        if self.animations.len() + self.closing.len() != running {
+             self.dirty.store(true, Ordering::SeqCst);
+         }
+     }
+ 
++    /// Lets a window that was just mapped grow out of where the user pressed to get it.
++    pub fn animate_opening(&mut self, mapped: &CosmicMapped, from: Option<Point<f64, Global>>) {
++        let output = self.space.outputs().next().unwrap();
++        let from = from.map(|from| from.to_local(output));
++        self.animations.insert(
++            mapped.clone(),
++            Animation::Open {
++                mapped_at: Instant::now(),
++                start: OnceLock::new(),
++                from,
++            },
++        );
++    }
++
+     pub fn shake(&mut self, mapped: &CosmicMapped) {
+         if mapped.is_maximized(true) || mapped.is_fullscreen(true) {
+             return;
+@@ -1504,6 +1622,20 @@ impl FloatingLayout {
+         }
+         self.refresh(); //fixup any out of bounds elements
+     }
++
++    /// Where a window is laid out, and how opaque it is.
++    fn layout_geometry(&self, elem: &CosmicMapped, alpha: f32) -> (Rectangle<i32, Local>, f32) {
++        let geometry = self
++            .space
++            .element_geometry(elem)
++            .unwrap_or_else(|| elem.geometry())
++            .as_local();
++        match self.animations.get(elem) {
++            Some(anim) => (anim.layout_geometry(geometry), alpha * anim.alpha()),
++            None => (geometry, alpha),
++        }
++    }
++
+     #[profiling::function]
+     pub fn render_popups<R>(
+         &self,
+@@ -1528,12 +1660,7 @@ impl FloatingLayout {
+             .map(|(elem, _)| elem)
+             .chain(self.space.elements().rev())
+         {
+-            let (geometry, alpha) = self
+-                .animations
+-                .get(elem)
+-                .map(|anim| (*anim.previous_geometry(), alpha * anim.alpha()))
+-                .unwrap_or_else(|| (self.space.element_geometry(elem).unwrap().as_local(), alpha));
+-
++            let (geometry, alpha) = self.layout_geometry(elem, alpha);
+             let render_location = geometry.loc - elem.geometry().loc.as_local();
+             elem.push_popup_render_elements(
+                 renderer,
+@@ -1574,6 +1701,10 @@ impl FloatingLayout {
+         let output_scale = output.current_scale().fractional_scale();
+         let mut lower_elements = SmallVec::<[_; 4]>::new_const();
+ 
++        for window in self.closing.iter().rev() {
++            window.push_render_elements(renderer, output_scale, alpha, theme, push);
++        }
++
+         for elem in self
+             .animations
+             .iter()
+@@ -1581,15 +1712,11 @@ impl FloatingLayout {
+             .map(|(elem, _)| elem)
+             .chain(self.space.elements().rev())
+         {
+-            let (mut geometry, alpha) = self
+-                .animations
+-                .get(elem)
+-                .map(|anim| (*anim.previous_geometry(), alpha * anim.alpha()))
+-                .unwrap_or_else(|| (self.space.element_geometry(elem).unwrap().as_local(), alpha));
++            let (mut geometry, alpha) = self.layout_geometry(elem, alpha);
+             let render_location = geometry.loc - elem.geometry().loc.as_local();
+ 
+             let maybe_map = if let Some(anim) = self.animations.get(elem) {
+-                let original_geo = anim.previous_geometry();
++                let original_geo = geometry;
+                 geometry = anim.geometry(
+                     output_geometry,
+                     self.space
+diff --git a/src/shell/mod.rs b/src/shell/mod.rs
+index be53df4..4414b35 100644
+--- a/src/shell/mod.rs
++++ b/src/shell/mod.rs
+@@ -97,14 +97,17 @@ use crate::{
+     },
+ };
+ 
++pub mod closing;
+ pub mod element;
+ pub mod focus;
+ pub mod grabs;
+ pub mod layout;
++pub mod opening;
+ mod seats;
+ mod workspace;
+ pub mod zoom;
+ pub use self::element::{CosmicMapped, CosmicMappedRenderElement, CosmicSurface};
++use self::opening::{Appearing, Openings};
+ pub use self::seats::*;
+ pub use self::workspace::*;
+ use self::zoom::{OutputZoomState, ZoomState};
+@@ -289,6 +292,8 @@ pub struct Shell {
+     pub pending_windows: Vec<PendingWindow>,
+     pub pending_layers: Vec<PendingLayer>,
+     pub pending_activations: HashMap<ActivationKey, ActivationContext>,
++    pub openings: Openings,
++    pub appearing: Appearing,
+     pub override_redirect_windows: Vec<X11Surface>,
+     pub session_lock: Option<SessionLock>,
+     pub seats: Seats,
+@@ -880,6 +885,13 @@ impl Workspaces {
+         }
+     }
+ 
++    fn floating_layers_mut(&mut self) -> impl Iterator<Item = &mut FloatingLayout> {
++        self.sets.values_mut().flat_map(|set| {
++            std::iter::once(&mut set.sticky_layer)
++                .chain(set.workspaces.iter_mut().map(|w| &mut w.floating_layer))
++        })
++    }
++
+     pub fn add_output(
+         &mut self,
+         output: &Output,
+@@ -1741,6 +1753,8 @@ impl Shell {
+             pending_windows: Vec::new(),
+             pending_layers: Vec::new(),
+             pending_activations: HashMap::new(),
++            openings: Openings::default(),
++            appearing: Appearing::default(),
+             override_redirect_windows: Vec::new(),
+             session_lock: None,
+             previous_workspace_idx: None,
+@@ -2224,6 +2238,43 @@ impl Shell {
+         })
+     }
+ 
++    /// Givre: a window that keeps one size tells which one with a smallest size equal to its largest
++    /// size. When that size changes after its first image (a question that fits its text), many
++    /// programs wait for ours: winit and SDL do not change the size of a "tiled" window by
++    /// themselves, and every window is told that it is tiled so that it draws square corners. The
++    /// question stayed far too large, half empty.
++    pub fn follow_fixed_size(&mut self, mapped: &CosmicMapped) {
++        let window = mapped.active_window();
++        if !mapped.is_window()
++            || window.0.toplevel().is_none()
++            || window.is_maximized(true)
++            || window.is_fullscreen(true)
++        {
++            return;
++        }
++        // zero is "as you like", also for the width or the height alone
++        let (min, max) = (window.min_size_without_ssd(), window.max_size_without_ssd());
++        if min != max || min.is_none_or(|size| size.w <= 0 || size.h <= 0) {
++            return;
++        }
++        let Some(size) = mapped.min_size() else {
++            return;
++        };
++        // once for each size: a window that insists on another one keeps it
++        if *mapped.fixed_size.lock().unwrap() == Some(size) {
++            return;
++        }
++
++        if let Some(layer) = self
++            .workspaces
++            .floating_layers_mut()
++            .find(|layer| layer.mapped().any(|m| m == mapped))
++        {
++            *mapped.fixed_size.lock().unwrap() = Some(size);
++            layer.follow_fixed_size(mapped, size.as_local());
++        }
++    }
++
+     fn parent_of(&self, window: &CosmicSurface) -> Option<KeyboardFocusTarget> {
+         self.mapped()
+             .find(|mapped| mapped.active_window().is_parent_of(window))
+@@ -2437,6 +2488,7 @@ impl Shell {
+             .workspaces
+             .spaces()
+             .any(|workspace| workspace.animations_going())
++            || self.appearing.is_running()
+             || self.zoom_state.as_ref().is_some_and(|_| {
+                 self.outputs().any(|o| {
+                     o.user_data()
+@@ -3012,6 +3064,17 @@ impl Shell {
+             sticky: mut should_be_sticky,
+         } = self.pending_windows.remove(pos);
+ 
++        // Givre: the first configure already said "maximized" or "full screen" (see
++        // `toplevel_ensure_initial_configure`): forget what the window gave up since then.
++        if window.0.toplevel().is_some() {
++            if output.is_some() || !should_be_maximized {
++                window.set_maximized(false);
++            }
++            if output.is_none() {
++                window.set_fullscreen(false);
++            }
++        }
++
+         if !should_be_sticky
+             && let Some(toplevel) = window.0.toplevel()
+             && let Some(parent) = toplevel.parent()
+@@ -3025,6 +3088,7 @@ impl Shell {
+         };
+ 
+         let pending_activation = self.pending_activations.remove(&(&window).into());
++        let open_from = self.openings.take(&(&window).into());
+         let should_be_fullscreen = output.is_some();
+         let parent_placement = (!should_be_fullscreen)
+             .then(|| self.parent_of(&window))
+@@ -3170,6 +3234,12 @@ impl Shell {
+ 
+         if should_be_minimized {
+             self.minimize_request(&window, ModalBehavior::Ignore);
++        } else if let Some(layer) = self
++            .workspaces
++            .floating_layers_mut()
++            .find(|layer| layer.mapped().any(|m| m == &mapped))
++        {
++            layer.animate_opening(&mapped, open_from);
+         }
+ 
+         let new_target = if should_be_minimized {
+@@ -4536,6 +4606,15 @@ impl Shell {
+             if window.is_fullscreen(true) {
+                 return;
+             }
++            // Givre: a window that keeps one size (a question, a warning) has nothing to gain,
++            // only its frame would grow and the rest stays where it is.
++            if let (Some(min), Some(max)) = (window.min_size(), window.max_size())
++                && min == max
++                && min.w > 0
++                && min.h > 0
++            {
++                return;
++            }
+             self.maximize_request(window, seat, true, loop_handle, ModalBehavior::Ignore);
+         }
+     }
+@@ -4654,7 +4733,7 @@ impl Shell {
+             .values_mut()
+             .find(|set| set.sticky_layer.mapped().any(|m| m == mapped))
+         {
+-            let geometry = set.sticky_layer.element_geometry(mapped).unwrap();
++            let geometry = set.sticky_layer.asked_geometry(mapped).unwrap();
+             (ManagedLayer::Sticky, &mut set.sticky_layer, geometry)
+         } else if let Some(workspace) = self.space_for_mut(mapped) {
+             let layer = if workspace.is_tiled(&mapped.active_window()) {
+@@ -4662,7 +4741,14 @@ impl Shell {
+             } else {
+                 ManagedLayer::Floating
+             };
+-            let geometry = workspace.element_geometry(mapped).unwrap();
++            // Givre: a window that opens maximized was just given a normal size, that it has not
++            // drawn. With the size on the screen (the whole screen), putting it back to normal
++            // sent it off the screen, buttons included.
++            let geometry = workspace
++                .floating_layer
++                .asked_geometry(mapped)
++                .or_else(|| workspace.element_geometry(mapped))
++                .unwrap();
+             (layer, &mut workspace.floating_layer, geometry)
+         } else {
+             return;
+diff --git a/src/shell/opening.rs b/src/shell/opening.rs
+new file mode 100644
+index 0000000..2b934ca
+--- /dev/null
++++ b/src/shell/opening.rs
+@@ -0,0 +1,138 @@
++// SPDX-License-Identifier: GPL-3.0-only
++
++//! Remembers where the user pressed to get a window, so that it can open from there,
++//! and lets the launcher, the menus of the panel and the notifications appear softly.
++
++use std::{
++    collections::HashMap,
++    sync::{LazyLock, Mutex},
++    time::{Duration, Instant},
++};
++
++use smithay::{
++    backend::renderer::utils::with_renderer_surface_state,
++    reexports::wayland_server::{Resource, protocol::wl_surface::WlSurface},
++    utils::{Point, Rectangle},
++    wayland::compositor::with_states,
++};
++
++use super::ActivationKey;
++use crate::utils::prelude::*;
++
++/// Launchers ask for their activation token right after the press.
++const PRESS_TO_TOKEN: Duration = Duration::from_millis(1500);
++/// Without a token, a window this soon after a press still counts as its result.
++const PRESS_TO_WINDOW: Duration = Duration::from_secs(4);
++/// How many times slower windows open and close, to look at an animation closely.
++static SLOWDOWN: LazyLock<u32> = LazyLock::new(|| {
++    std::env::var("COSMIC_ANIMATION_SLOWDOWN")
++        .ok()
++        .and_then(|value| value.parse().ok())
++        .unwrap_or(1)
++});
++
++pub fn duration(millis: u64) -> Duration {
++    Duration::from_millis(millis) * *SLOWDOWN
++}
++
++static APPEARING_DURATION: LazyLock<Duration> = LazyLock::new(|| duration(180));
++/// How far from its place a surface appears.
++const APPEARING_DISTANCE: f64 = 12.0;
++
++/// Where an activation token was asked for, or `None` if no press led to it.
++/// Stored in the token.
++#[derive(Debug, Clone, Copy)]
++pub struct OpenFrom(Option<Point<f64, Global>>);
++
++#[derive(Debug, Default)]
++pub struct Openings {
++    press: Option<(Instant, Point<f64, Global>)>,
++    expected: HashMap<ActivationKey, OpenFrom>,
++}
++
++impl Openings {
++    pub fn pressed(&mut self, at: Point<f64, Global>) {
++        self.press = Some((Instant::now(), at));
++    }
++
++    /// What a token created now has to remember.
++    pub fn token(&self) -> OpenFrom {
++        OpenFrom(self.recent(PRESS_TO_TOKEN))
++    }
++
++    /// The window of `key`, not mapped yet, presented a token.
++    pub fn expect(&mut self, key: ActivationKey, from: OpenFrom) {
++        self.expected
++            .retain(|key, _| !matches!(key, ActivationKey::Wayland(s) if !s.is_alive()));
++        self.expected.insert(key, from);
++    }
++
++    pub fn take(&mut self, key: &ActivationKey) -> Option<Point<f64, Global>> {
++        match self.expected.remove(key) {
++            Some(OpenFrom(from)) => from,
++            None => self.recent(PRESS_TO_WINDOW),
++        }
++    }
++
++    fn recent(&self, within: Duration) -> Option<Point<f64, Global>> {
++        let (when, at) = self.press?;
++        (when.elapsed() < within).then_some(at)
++    }
++}
++
++/// When a surface was drawn for the first time. Stored in the surface.
++struct FirstDrawn(Instant);
++
++/// Layer surfaces and their popups on their way in.
++#[derive(Debug, Default)]
++pub struct Appearing {
++    until: Mutex<Option<Instant>>,
++}
++
++impl Appearing {
++    /// How opaque `surface` is, and how far below its place on `output`.
++    /// The first call with contents to draw starts it.
++    pub fn progress(
++        &self,
++        surface: &WlSurface,
++        geometry: Rectangle<i32, Local>,
++        output: Rectangle<i32, Local>,
++    ) -> (f32, f64) {
++        if !with_renderer_surface_state(surface, |state| state.buffer().is_some()).unwrap_or(false)
++        {
++            return (1.0, 0.0);
++        }
++        let start = with_states(surface, |states| {
++            states
++                .data_map
++                .get_or_insert_threadsafe(|| FirstDrawn(Instant::now()))
++                .0
++        });
++        let progress = start.elapsed().as_secs_f64() / APPEARING_DURATION.as_secs_f64();
++        if progress >= 1.0 {
++            return (1.0, 0.0);
++        }
++        // Lasts a bit longer, for a frame at the very end.
++        let end = start + *APPEARING_DURATION + Duration::from_millis(40);
++        let mut until = self.until.lock().unwrap();
++        *until = Some(until.map_or(end, |until| until.max(end)));
++
++        let left = (1.0 - progress).powi(3);
++        let middle = |r: Rectangle<i32, Local>| r.loc.y + r.size.h / 2;
++        let distance = if geometry.size.h >= output.size.h {
++            0.0
++        } else if middle(geometry) < middle(output) {
++            -APPEARING_DISTANCE
++        } else {
++            APPEARING_DISTANCE
++        };
++        ((1.0 - left) as f32, distance * left)
++    }
++
++    pub fn is_running(&self) -> bool {
++        self.until
++            .lock()
++            .unwrap()
++            .is_some_and(|until| Instant::now() < until)
++    }
++}
+diff --git a/src/wayland/handlers/compositor.rs b/src/wayland/handlers/compositor.rs
+index 995ca0f..0c91659 100644
+--- a/src/wayland/handlers/compositor.rs
++++ b/src/wayland/handlers/compositor.rs
+@@ -11,7 +11,10 @@ use smithay::{
+         },
+     },
+     desktop::{LayerSurface, PopupKind, WindowSurfaceType, layer_map_for_output},
+-    reexports::wayland_server::{Client, Resource, protocol::wl_surface::WlSurface},
++    reexports::{
++        wayland_protocols::xdg::shell::server::xdg_toplevel::State as ToplevelState,
++        wayland_server::{Client, Resource, protocol::wl_surface::WlSurface},
++    },
+     utils::{Clock, Logical, Monotonic, SERIAL_COUNTER, Size, Time},
+     wayland::{
+         compositor::{
+@@ -36,6 +39,7 @@ use std::{collections::VecDeque, sync::Mutex, time::Duration};
+ fn toplevel_ensure_initial_configure(
+     toplevel: &ToplevelSurface,
+     size: Option<Size<i32, Logical>>,
++    first_states: &[ToplevelState],
+ ) -> bool {
+     // send the initial configure if relevant
+     let initial_configure_sent = with_states(toplevel.wl_surface(), |states| {
+@@ -48,7 +52,15 @@ fn toplevel_ensure_initial_configure(
+             .initial_configure_sent
+     });
+     if !initial_configure_sent {
+-        toplevel.with_pending_state(|states| states.size = size);
++        // Givre: say at once what the window is going to be. COSMIC said "maximized" and "without
++        // your own borders" only after the first image: every window with its own title bar drew
++        // itself twice, and LibreOffice showed its buttons off the screen for a second.
++        toplevel.with_pending_state(|state| {
++            state.size = size;
++            for first in first_states {
++                state.states.set(*first);
++            }
++        });
+         toplevel.send_configure();
+     }
+     initial_configure_sent
+@@ -173,7 +185,28 @@ impl CompositorHandler for State {
+         client_compositor_state(client)
+     }
+ 
++    fn destroyed(&mut self, surface: &WlSurface) {
++        // The destruction hooks come too late, the surface is no longer part of its own tree by then.
++        self.animate_closing(surface);
++    }
++
+     fn new_surface(&mut self, surface: &WlSurface) {
++        add_pre_commit_hook::<Self, _>(surface, |state, _dh, surface| {
++            let hides = with_states(surface, |states| {
++                matches!(
++                    states
++                        .cached_state
++                        .get::<SurfaceAttributes>()
++                        .pending()
++                        .buffer,
++                    Some(BufferAssignment::Removed)
++                )
++            });
++            if hides {
++                state.animate_closing(surface);
++            }
++        });
++
+         add_pre_commit_hook::<Self, _>(surface, move |state, _dh, surface| {
+             let mut acquire_point = None;
+             let maybe_dmabuf = with_states(surface, |surface_data| {
+@@ -348,6 +381,7 @@ impl CompositorHandler for State {
+                     element.clone(),
+                     &mut shell,
+                 );
++                shell.follow_fixed_size(&element);
+             }
+         }
+ 
+@@ -380,16 +414,38 @@ impl State {
+             .find(|pending| pending.surface.wl_surface().as_deref() == Some(surface))
+             && let Some(toplevel) = pending.surface.0.toplevel()
+         {
++            let mut first_states = Vec::new();
+             let initial_size = if let Some(output) = pending.fullscreen.as_ref() {
++                first_states.push(ToplevelState::Fullscreen);
+                 Some(output.geometry().size.as_logical())
+             } else if pending.maximized {
++                first_states.push(ToplevelState::Maximized);
+                 let active_output = shell.seats.last_active().active_output();
+                 let zone = layer_map_for_output(&active_output).non_exclusive_zone();
+                 Some(zone.size)
+             } else {
+                 None
+             };
+-            if toplevel_ensure_initial_configure(toplevel, initial_size)
++            // The same as `CosmicWindow::new` does once the window is there. Only with a size from
++            // us: many programs (winit, SDL) refuse to change their own size once they are "tiled",
++            // and a question that fits its window to its text before the first image kept a window
++            // far too large.
++            if initial_size.is_some()
++                && self
++                    .common
++                    .config
++                    .cosmic_conf
++                    .appearance_settings
++                    .clip_floating_windows
++            {
++                first_states.extend([
++                    ToplevelState::TiledLeft,
++                    ToplevelState::TiledRight,
++                    ToplevelState::TiledTop,
++                    ToplevelState::TiledBottom,
++                ]);
++            }
++            if toplevel_ensure_initial_configure(toplevel, initial_size, &first_states)
+                 && with_renderer_surface_state(surface, |state| state.buffer().is_some())
+                     .unwrap_or(false)
+             {
+diff --git a/src/wayland/handlers/xdg_activation.rs b/src/wayland/handlers/xdg_activation.rs
+index 92d75a8..0c40689 100644
+--- a/src/wayland/handlers/xdg_activation.rs
++++ b/src/wayland/handlers/xdg_activation.rs
+@@ -1,5 +1,6 @@
+ use crate::shell::WorkspaceDelta;
+ use crate::shell::focus::target::KeyboardFocusTarget;
++use crate::shell::opening::OpenFrom;
+ use crate::{shell::ActivationKey, state::ClientState, utils::prelude::*};
+ use crate::{
+     state::State,
+@@ -31,6 +32,9 @@ impl XdgActivationHandler for State {
+     }
+ 
+     fn token_created(&mut self, token: XdgActivationToken, data: XdgActivationTokenData) -> bool {
++        let open_from = self.common.shell.read().openings.token();
++        data.user_data.insert_if_missing(move || open_from);
++
+         // Privileged clients always get valid tokens
+         if data
+             .client_id
+@@ -115,6 +119,15 @@ impl XdgActivationHandler for State {
+         token_data: XdgActivationTokenData,
+         surface: WlSurface,
+     ) {
++        if let Some(open_from) = token_data.user_data.get::<OpenFrom>() {
++            let mut shell = self.common.shell.write();
++            if shell.element_for_surface(&surface).is_none() {
++                shell
++                    .openings
++                    .expect(ActivationKey::Wayland(surface.clone()), *open_from);
++            }
++        }
++
+         let Some(context) = token_data.user_data.get::<ActivationContext>() else {
+             return;
+         };
+diff --git a/src/wayland/handlers/xdg_shell/mod.rs b/src/wayland/handlers/xdg_shell/mod.rs
+index 186306d..aa40af4 100644
+--- a/src/wayland/handlers/xdg_shell/mod.rs
++++ b/src/wayland/handlers/xdg_shell/mod.rs
+@@ -351,6 +351,8 @@ impl XdgShellHandler for State {
+     }
+ 
+     fn toplevel_destroyed(&mut self, surface: ToplevelSurface) {
++        self.animate_closing(surface.wl_surface());
++
+         for (popup, _) in smithay::desktop::PopupManager::popups_for_surface(surface.wl_surface()) {
+             if let smithay::desktop::PopupKind::Xdg(ref xdg_popup) = popup {
+                 xdg_popup.send_popup_done();
+diff --git a/src/wayland/protocols/corner_radius.rs b/src/wayland/protocols/corner_radius.rs
+index 5c1a200..1a58a92 100644
+--- a/src/wayland/protocols/corner_radius.rs
++++ b/src/wayland/protocols/corner_radius.rs
+@@ -26,6 +26,7 @@ use smithay::{
+     wayland::shell::xdg::XdgShellHandler,
+ };
+ use std::sync::Mutex;
++use tracing::debug;
+ use wayland_backend::server::GlobalId;
+ 
+ type ToplevelHookId = Mutex<Option<(HookId, Weak<CosmicCornerRadiusToplevelV1>)>>;
+@@ -609,6 +610,9 @@ where
+     }
+ }
+ 
++// The two hooks below only take note of corners or a padding too large for their surface. That can be
++// so for a moment, while an output or the client resizes, and the error the protocol has for it ends
++// the client, which would take the panel and the dock away. Drawing keeps both within the surface.
+ fn xdg_radius_hook<D: 'static>(_state: &mut D, _dh: &DisplayHandle, surface: &WlSurface) {
+     with_states(surface, |surface_data| {
+         let corners = *surface_data
+@@ -634,10 +638,7 @@ fn xdg_radius_hook<D: 'static>(_state: &mut D, _dh: &DisplayHandle, surface: &Wl
+             if let Some((_, obj)) = hook_ref.as_ref()
+                 && let Ok(obj) = obj.upgrade()
+             {
+-                obj.post_error(
+-                    cosmic_corner_radius_toplevel_v1::Error::RadiusTooLarge as u32,
+-                    format!("{obj:?} corner radius too large"),
+-                );
++                debug!("{obj:?} corner radius too large");
+             }
+         }
+     });
+@@ -705,10 +706,7 @@ fn layer_radius_hook<D: 'static>(_state: &mut D, _dh: &DisplayHandle, surface: &
+                 if let Some((_, obj)) = hook_ref.as_ref()
+                     && let Ok(obj) = obj.upgrade()
+                 {
+-                    obj.post_error(
+-                        cosmic_corner_radius_layer_v1::Error::PaddingTooLarge as u32,
+-                        format!("{obj:?} padding too large"),
+-                    );
++                    debug!("{obj:?} padding too large");
+                 }
+             }
+             return;
+@@ -726,10 +724,7 @@ fn layer_radius_hook<D: 'static>(_state: &mut D, _dh: &DisplayHandle, surface: &
+             if let Some((_, obj)) = hook_ref.as_ref()
+                 && let Ok(obj) = obj.upgrade()
+             {
+-                obj.post_error(
+-                    cosmic_corner_radius_layer_v1::Error::RadiusTooLarge as u32,
+-                    format!("{obj:?} corner radius too large"),
+-                );
++                debug!("{obj:?} corner radius too large");
+             }
+         }
+     });
+diff --git a/src/xwayland.rs b/src/xwayland.rs
+index b977d99..7476aa0 100644
+--- a/src/xwayland.rs
++++ b/src/xwayland.rs
+@@ -12,6 +12,7 @@ use crate::{
+         CosmicSurface, ModalBehavior, PendingWindow, Shell,
+         focus::target::KeyboardFocusTarget,
+         grabs::{GrabType, ReleaseMode},
++        opening::OpenFrom,
+     },
+     state::State,
+     utils::prelude::*,
+@@ -803,15 +804,17 @@ impl XwmHandler for State {
+         }
+ 
+         let seat = shell.seats.last_active().clone();
+-        if let Some(context) = startup_id
++        if let Some(data) = startup_id
+             .map(XdgActivationToken::from)
+             .and_then(|token| self.common.xdg_activation_state.data_for_token(&token))
+-            .and_then(|data| data.user_data.get::<ActivationContext>())
+         {
+-            shell.pending_activations.insert(
+-                crate::shell::ActivationKey::X11(window.window_id()),
+-                *context,
+-            );
++            let key = crate::shell::ActivationKey::X11(window.window_id());
++            if let Some(context) = data.user_data.get::<ActivationContext>() {
++                shell.pending_activations.insert(key.clone(), *context);
++            }
++            if let Some(open_from) = data.user_data.get::<OpenFrom>() {
++                shell.openings.expect(key, *open_from);
++            }
+         }
+         let fullscreen = window.is_fullscreen().then(|| seat.active_output());
+         let minimized = window.is_hidden();
+@@ -885,6 +888,10 @@ impl XwmHandler for State {
+     }
+ 
+     fn unmapped_window(&mut self, _xwm: XwmId, window: X11Surface) {
++        if let Some(surface) = window.wl_surface() {
++            self.animate_closing(&surface);
++        }
++
+         let mut shell = self.common.shell.write();
+         if window.is_override_redirect() {
+             shell.override_redirect_windows.retain(|or| or != &window);

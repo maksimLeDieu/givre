@@ -1,0 +1,255 @@
+diff --git a/cosmic-panel-bin/src/space/layout.rs b/cosmic-panel-bin/src/space/layout.rs
+index afc1ff1..e2def6b 100644
+--- a/cosmic-panel-bin/src/space/layout.rs
++++ b/cosmic-panel-bin/src/space/layout.rs
+@@ -434,6 +434,7 @@ impl PanelSpace {
+         if new_logical_crosswise_dim == 0 {
+             tracing::warn!("Invalid crosswise dimension.");
+         }
++        self.thickness = new_logical_crosswise_dim;
+         let new_dim = if self.config.is_horizontal() {
+             let mut dim = actual_size_constrained;
+             dim.h += gap as i32;
+diff --git a/cosmic-panel-bin/src/space/overflow.rs b/cosmic-panel-bin/src/space/overflow.rs
+index 10fe0ca..13a9f94 100644
+--- a/cosmic-panel-bin/src/space/overflow.rs
++++ b/cosmic-panel-bin/src/space/overflow.rs
+@@ -206,7 +206,7 @@ impl PanelSpace {
+         (element, popup_element.cloned())
+     }
+ 
+-    pub fn handle_overflow_popup_events(&mut self, renderer: &mut GlesRenderer) {
++    pub fn handle_overflow_popup_events(&mut self) {
+         self.overflow_popup = self
+             .overflow_popup
+             .take()
+@@ -219,8 +219,6 @@ impl PanelSpace {
+                         p.rectangle.size.to_f64().to_physical(p.scale).to_i32_round();
+ 
+                     if let Some(s) = p.egl_surface.as_ref() {
+-                        _ = unsafe { renderer.egl_context().make_current_with_surface(s) };
+-                        // TODO do we need to have the renderer for
+                         s.resize(scaled_size.w.max(1), scaled_size.h.max(1), 0, 0);
+                     }
+                     if let Some(viewport) = p.viewport.as_ref() {
+diff --git a/cosmic-panel-bin/src/space/panel_space.rs b/cosmic-panel-bin/src/space/panel_space.rs
+index 38a5bd5..eaeef91 100644
+--- a/cosmic-panel-bin/src/space/panel_space.rs
++++ b/cosmic-panel-bin/src/space/panel_space.rs
+@@ -366,6 +366,10 @@ pub struct PanelSpace {
+     pub has_frame: bool,
+     pub scale: f64,
+     pub animate_state: Option<AnimateState>,
++    /// Thickness of the panel at its last layout, without the gap.
++    pub thickness: i32,
++    /// Pictures drawn in a row while the surface still had its former size.
++    pub outdated_frames: u8,
+     pub maximized: bool,
+     pub minimize_applet_rect: Rectangle<i32, Logical>,
+     pub scale_change_retries: u32,
+@@ -450,6 +454,8 @@ impl PanelSpace {
+             has_frame: true,
+             scale: 1.0,
+             animate_state: None,
++            thickness: 0,
++            outdated_frames: 0,
+             maximized: false,
+             minimize_applet_rect: Default::default(),
+             container_length: 0,
+@@ -1187,6 +1193,17 @@ impl PanelSpace {
+         (w, h).into()
+     }
+ 
++    /// Space reserved along the edge of the output. While the gap is animated,
++    /// this is already the final value: each change makes every maximized
++    /// window and every desktop surface draw itself again at another size.
++    fn reserved_thickness(&self) -> Option<i32> {
++        let gap = self
++            .animate_state
++            .as_ref()
++            .map_or(self.config.get_effective_anchor_gap() as u16, |a| a.end.gap);
++        (self.thickness > 0).then(|| self.thickness + i32::from(gap))
++    }
++
+     fn apply_animation_state(&mut self) {
+         if let Some(animation_state) = self.animate_state.as_mut() {
+             self.damage_tracked_renderer = Some(OutputDamageTracker::new(
+@@ -1317,7 +1334,9 @@ impl PanelSpace {
+                     };
+ 
+                     if !self.config.autohide_enabled() && self.config.exclusive_zone() {
+-                        self.layer.as_ref().unwrap().set_exclusive_zone(list_thickness as i32);
++                        layer_surface.set_exclusive_zone(
++                            self.reserved_thickness().unwrap_or(list_thickness as i32),
++                        );
+                         if self.config.get_effective_anchor_gap() > 0 {
+                             Self::set_margin(
+                                 self.config.anchor,
+@@ -1358,7 +1377,7 @@ impl PanelSpace {
+         if let Some(renderer) = renderer.as_mut() {
+             let prev = self.popups.len();
+             self.popups.retain_mut(|p: &mut WrapperPopup| {
+-                let ret = p.handle_events(popup_manager, renderer);
++                let ret = p.handle_events(popup_manager);
+                 if !ret {
+                     if let Some(w) = p.popup.fractional_scale.as_ref() {
+                         w.destroy();
+@@ -1386,7 +1405,7 @@ impl PanelSpace {
+                 ret
+             });
+             self.subsurfaces.retain_mut(|s: &mut WrapperSubsurface| s.handle_events());
+-            self.handle_overflow_popup_events(renderer);
++            self.handle_overflow_popup_events();
+             if prev == self.popups.len()
+                 && should_render
+                 && let Err(e) = self.render(renderer, time, throttle, qh)
+@@ -1516,14 +1535,11 @@ impl PanelSpace {
+                         renderer.replace(new_renderer);
+                         self.egl_surface.replace(egl_surface);
+                     }
+-                    if let (Some(renderer), Some(egl_surface)) =
+-                        (renderer.as_mut(), self.egl_surface.as_mut())
+-                    {
++                    if let Some(egl_surface) = self.egl_surface.as_mut() {
+                         let scaled_size = dim.to_f64().to_physical(self.scale).to_i32_round();
+-                        _ = unsafe {
+-                            renderer.egl_context().make_current_with_surface(egl_surface)
+-                        };
+-                        let _ = renderer.bind(egl_surface);
++                        // The surface must not be made current before it is
++                        // resized: that already allocates the next buffer, at
++                        // the former size.
+ 
+                         // The panel deliberately collapses to a degenerate size
+                         // to force a reconfigure but
+@@ -1573,11 +1589,7 @@ impl PanelSpace {
+                 }
+                 let dim = self.constrain_dim((width, height).into(), Some(self.gap() as u32));
+ 
+-                if let (Some(renderer), Some(egl_surface)) =
+-                    (renderer.as_mut(), self.egl_surface.as_mut())
+-                {
+-                    _ = unsafe { renderer.egl_context().make_current_with_surface(egl_surface) };
+-                    let _ = renderer.bind(egl_surface);
++                if let Some(egl_surface) = self.egl_surface.as_mut() {
+                     let scaled_size = dim.to_f64().to_physical(self.scale).to_i32_round();
+                     // See note in the other resize branch (never publish a
+                     // degenerate intermediate size)
+@@ -1906,6 +1918,14 @@ impl PanelSpace {
+ 
+         self.config = config;
+ 
++        if animate
++            && !self.config.autohide_enabled()
++            && let (Some(l), Some(thickness)) = (self.layer.as_ref(), self.reserved_thickness())
++        {
++            l.set_exclusive_zone(thickness);
++            l.commit();
++        }
++
+         self.clear();
+     }
+ 
+@@ -2017,9 +2037,6 @@ impl PanelSpace {
+ 
+             if s_bbox != s.subsurface.rectangle && s_bbox.size.w > 0 && s_bbox.size.h > 0 {
+                 let p_s_bbox = s_bbox.to_f64().to_physical_precise_round(self.scale);
+-                _ = unsafe {
+-                    renderer.egl_context().make_current_with_surface(&s.subsurface.egl_surface)
+-                };
+                 s.subsurface.egl_surface.resize(p_s_bbox.size.w, p_s_bbox.size.h, 0, 0);
+                 s.subsurface
+                     .c_subsurface
+diff --git a/cosmic-panel-bin/src/space/render.rs b/cosmic-panel-bin/src/space/render.rs
+index 38e3e62..427961f 100644
+--- a/cosmic-panel-bin/src/space/render.rs
++++ b/cosmic-panel-bin/src/space/render.rs
+@@ -137,11 +137,14 @@ impl PanelSpace {
+             let egl_surface = self.egl_surface.as_mut().unwrap();
+             _ = unsafe { renderer.egl_context().make_current_with_surface(egl_surface) };
+             let age = egl_surface.buffer_age().unwrap_or_default() as usize;
++            // Drivers may only apply a new size to the buffer after this one.
++            let drawn_size = egl_surface.get_size();
+             let mut f = renderer.bind(egl_surface)?;
+             // if not visible, just clear and exit early
+             let not_visible = self.config.autohide_enabled()
+                 && matches!(self.visibility, crate::xdg_shell_wrapper::space::Visibility::Hidden);
+             let dim = self.dimensions.to_f64().to_physical(self.scale).to_i32_round();
++            let outdated = drawn_size.is_some_and(|size| size != dim);
+             // TODO check to make sure this is not going to cause damage issues
+             if not_visible {
+                 let Ok(mut frame) = renderer.render(&mut f, dim, smithay::utils::Transform::Normal)
+@@ -310,7 +313,19 @@ impl PanelSpace {
+                 wl_surface.frame(qh, wl_surface.clone());
+                 wl_surface.commit();
+ 
+-                self.is_dirty = false;
++                // The compositor stretches a buffer of another size, so a panel
++                // drawn at its former size would stay distorted until something
++                // else changes in it: draw it again with the next frame.
++                self.outdated_frames =
++                    if outdated && self.outdated_frames < 3 { self.outdated_frames + 1 } else { 0 };
++                if self.outdated_frames > 0 {
++                    self.damage_tracked_renderer = Some(OutputDamageTracker::new(
++                        dim,
++                        self.scale,
++                        smithay::utils::Transform::Flipped180,
++                    ));
++                }
++                self.is_dirty = self.outdated_frames > 0;
+                 self.has_frame = false;
+             }
+         }
+diff --git a/cosmic-panel-bin/src/xdg_shell_wrapper/server/handlers/compositor.rs b/cosmic-panel-bin/src/xdg_shell_wrapper/server/handlers/compositor.rs
+index 208ce88..eb6a52f 100644
+--- a/cosmic-panel-bin/src/xdg_shell_wrapper/server/handlers/compositor.rs
++++ b/cosmic-panel-bin/src/xdg_shell_wrapper/server/handlers/compositor.rs
+@@ -220,15 +220,12 @@ impl CompositorHandler for GlobalState {
+                     SurfaceState::Waiting(generation, _) => *generation,
+                     SurfaceState::Dirty(generation) => *generation,
+                 };
+-                if let Some(gles_renderer) = self.space.renderer() {
++                if self.space.renderer().is_some() {
+                     if old_size != size {
+                         tracing::trace!(
+                             "Layer surface update. old: {old_size:?}, new: {size:?}, generation: \
+                              {generation}"
+                         );
+-                        _ = unsafe {
+-                            gles_renderer.egl_context().make_current_with_surface(egl_surface)
+-                        };
+                         egl_surface.resize(scaled_size.w, scaled_size.h, 0, 0);
+                         c_layer_surface.set_size(size.w as u32, size.h as u32);
+                         *renderer =
+@@ -265,10 +262,6 @@ impl CompositorHandler for GlobalState {
+                 if let Some(renderer) = self.space.renderer() {
+                     match c_icon.egl_surface.as_mut() {
+                         Some(egl_surface) => {
+-                            _ = unsafe {
+-                                renderer.egl_context().make_current_with_surface(egl_surface)
+-                            };
+-                            _ = renderer.bind(egl_surface);
+                             if !egl_surface.resize(size.w.max(1), size.h.max(1), 0, 0) {
+                                 error!("Failed to resize egl surface");
+                             }
+diff --git a/cosmic-panel-bin/src/xdg_shell_wrapper/space/popup.rs b/cosmic-panel-bin/src/xdg_shell_wrapper/space/popup.rs
+index 5840bb5..0f97338 100644
+--- a/cosmic-panel-bin/src/xdg_shell_wrapper/space/popup.rs
++++ b/cosmic-panel-bin/src/xdg_shell_wrapper/space/popup.rs
+@@ -132,7 +132,6 @@ impl WrapperPopup {
+     pub fn handle_events(
+         &mut self,
+         popup_manager: &mut PopupManager,
+-        renderer: &mut GlesRenderer,
+     ) -> bool {
+         if let Some(WrapperPopupState::Rectangle { width, height, x, y }) = self.popup.state {
+             self.popup.dirty = true;
+@@ -140,8 +139,6 @@ impl WrapperPopup {
+             let scaled_size: Size<i32, _> =
+                 self.popup.rectangle.size.to_f64().to_physical(self.popup.scale).to_i32_round();
+             if let Some(s) = self.popup.egl_surface.as_mut() {
+-                _ = unsafe { renderer.egl_context().make_current_with_surface(s) };
+-                _ = renderer.bind(s);
+                 s.resize(scaled_size.w.max(1), scaled_size.h.max(1), 0, 0);
+             }
+             if let Some(viewport) = self.popup.viewport.as_ref() {

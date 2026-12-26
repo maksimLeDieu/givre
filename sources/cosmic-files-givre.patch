@@ -1,0 +1,1897 @@
+diff --git a/Cargo.lock b/Cargo.lock
+index 4b5e82e..51a8145 100644
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -1408,6 +1408,7 @@ dependencies = [
+  "rust-embed",
+  "rustc-hash 2.1.3",
+  "serde",
++ "serde_json",
+  "sha2",
+  "shlex",
+  "slotmap",
+diff --git a/Cargo.toml b/Cargo.toml
+index 5e8f5c2..bff754a 100644
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -29,6 +29,7 @@ paste = "1.0"
+ regex = "1"
+ rustc-hash = "2.1"
+ serde = { version = "1", features = ["serde_derive"] }
++serde_json = "1"
+ shlex = { version = "2.0" }
+ tempfile = "3"
+ tikv-jemallocator = { version = "0.7", optional = true }
+diff --git a/i18n/en/cosmic_files.ftl b/i18n/en/cosmic_files.ftl
+index 4400c08..c5df038 100644
+--- a/i18n/en/cosmic_files.ftl
++++ b/i18n/en/cosmic_files.ftl
+@@ -108,6 +108,7 @@ context-action-confirm-warning = This will run on {$items} {$items ->
+ run = Run
+ 
+ ## Permanently delete Dialog
++quoted-name = "{ $name }"
+ selected-items = The {$items} selected items
+ permanently-delete-question = Permanently delete?
+ delete = Delete
+@@ -302,6 +303,11 @@ search-application = Search by app name
+ show-details = Show details...
+ type = Type: {$mime}
+ items = Items: {$items}
++search-title = Search "{ $term }": { $name }
++item-count = {$items} {$items ->
++    [one] item
++   *[other] items
++}
+ item-size = Size: {$size}
+ item-created = Created: {$created}
+ item-modified = Modified: {$modified}
+@@ -354,6 +360,8 @@ remove-from-recents = Remove from recents
+ ## Desktop
+ change-wallpaper = Change wallpaper...
+ desktop-appearance = Desktop appearance...
++desktop-gather = Bring all icons here
++desktop-widgets = Add widgets...
+ display-settings = Display settings...
+ 
+ # Menu
+diff --git a/i18n/fr/cosmic_files.ftl b/i18n/fr/cosmic_files.ftl
+index fe06d06..9a4001b 100644
+--- a/i18n/fr/cosmic_files.ftl
++++ b/i18n/fr/cosmic_files.ftl
+@@ -70,9 +70,9 @@ file-name = Nom du fichier
+ folder-name = Nom du dossier
+ file-already-exists = Un fichier portant ce nom existe déjà
+ folder-already-exists = Un dossier portant ce nom existe déjà
+-name-hidden = Les noms commençant par "." seront cachés
+-name-invalid = Le nom ne peut pas être "{ $filename }"
+-name-no-slashes = Le nom ne peut pas contenir de slashs
++name-hidden = Les noms commençant par « . » seront cachés
++name-invalid = Le nom ne peut pas être « { $filename } »
++name-no-slashes = Le nom ne peut pas contenir de barre oblique (/)
+ 
+ ## Open/Save Dialog
+ 
+@@ -91,15 +91,16 @@ save-file = Enregistrer le fichier
+ 
+ ## Open With Dialog
+ 
+-open-with-title = Comment souhaitez-vous ouvrir "{ $name }" ?
++open-with-title = Comment souhaitez-vous ouvrir « { $name } » ?
+ browse-store = Parcourir { $store }
+ 
+ ## Permanently delete Dialog
+ 
+-selected-items = Les { $items } éléments sélectionnés
++quoted-name = « { $name } »
++selected-items = les { $items } éléments sélectionnés
+ permanently-delete-question = Supprimer définitivement ?
+ delete = Supprimer
+-permanently-delete-warning = { $target } sera définitivement supprimé. Cette action ne peut pas être annulée.
++permanently-delete-warning = Vous allez supprimer définitivement { $target }. Cette action ne peut pas être annulée.
+ 
+ ## Rename Dialog
+ 
+@@ -109,7 +110,7 @@ rename-folder = Renommer le dossier
+ ## Replace Dialog
+ 
+ replace = Remplacer
+-replace-title = "{ $filename }" existe déjà à cet endroit
++replace-title = « { $filename } » existe déjà à cet endroit
+ replace-warning = Voulez-vous remplacer ce fichier par celui que vous enregistrez ? Cela écrasera son contenu.
+ replace-warning-operation = Voulez-vous remplacer ce fichier ? Cela écrasera son contenu.
+ original-file = Fichier d'origine
+@@ -121,7 +122,7 @@ skip = Ignorer
+ ## Set as Executable and Launch Dialog
+ 
+ set-executable-and-launch = Définir comme exécutable et lancer
+-set-executable-and-launch-description = Voulez-vous définir "{ $name }" comme exécutable et le lancer ?
++set-executable-and-launch-description = Voulez-vous définir « { $name } » comme exécutable et le lancer ?
+ set-and-launch = Définir et lancer
+ 
+ ## Metadata Dialog
+@@ -165,13 +166,13 @@ read-write-execute = Lecture, écriture et exécution
+ 
+ ## Favorite Path Error Dialog
+ 
+-favorite-path-error = Erreur lors de l'ouverture du répertoire
++favorite-path-error = Erreur lors de l'ouverture du dossier
+ favorite-path-error-description =
+-    Impossible d'ouvrir "{ $path }"
+-    "{ $path }" n'existe peut-être pas ou vous n'avez pas la permission de l'ouvrir
++    Impossible d'ouvrir « { $path } »
++    « { $path } » n'existe peut-être pas ou vous n'avez pas la permission de l'ouvrir
+ 
+     Voulez-vous le retirer de la barre latérale ?
+-remove = Supprimer
++remove = Retirer
+ keep = Conserver
+ 
+ # Context Pages
+@@ -197,7 +198,7 @@ network-drive-description =
+ network-drive-schemes =
+     Protocoles disponibles,Préfixe
+     AppleTalk,afp://
+-    File Transfer Protocol,ftp:// or ftps://
++    File Transfer Protocol,ftp:// ou ftps://
+     Network File System,nfs://
+     Server Message Block,smb://
+     SSH File Transfer Protocol,sftp:// ou ssh://
+@@ -211,7 +212,7 @@ username = Nom d'utilisateur
+ ## Operations
+ 
+ cancelled = Annulé
+-edit-history = Modifier l'historique
++edit-history = Historique des opérations
+ history = Historique...
+ no-history = Aucun élément dans l'historique.
+ pending = En attente
+@@ -224,59 +225,59 @@ compressing =
+     Compression de { $items } { $items ->
+         [one] élément
+        *[other] éléments
+-    } depuis "{ $from }" vers "{ $to }" ({ $progress })...
++    } depuis « { $from } » vers « { $to } » ({ $progress })...
+ compressed =
+     { $items } { $items ->
+         [one] élément compressé
+        *[other] éléments compressés
+-    } depuis "{ $from }" vers "{ $to }"
+-copy_noun = Copier
+-creating = Création de "{ $name }" dans "{ $parent }"
+-created = "{ $name }" créé dans "{ $parent }"
++    } depuis « { $from } » vers « { $to } »
++copy_noun = copie
++creating = Création de « { $name } » dans « { $parent } »
++created = « { $name } » créé dans « { $parent } »
+ copying =
+     Copie de { $items } { $items ->
+         [one] élément
+        *[other] éléments
+-    } depuis "{ $from }" vers "{ $to }" ({ $progress })...
++    } depuis « { $from } » vers « { $to } » ({ $progress })...
+ copied =
+     { $items } { $items ->
+         [one] élément copié
+        *[other] éléments copiés
+-    } depuis "{ $from }" vers "{ $to }"
++    } depuis « { $from } » vers « { $to } »
+ deleting =
+     Suppression de { $items } { $items ->
+         [one] élément
+        *[other] éléments
+-    } depuis { trash } ({ $progress })...
++    } de la corbeille ({ $progress })...
+ deleted =
+     { $items } { $items ->
+         [one] élément supprimé
+        *[other] éléments supprimés
+-    } depuis { trash }
+-emptying-trash = Nettoyage en cours de { trash } ({ $progress })...
++    } de la corbeille
++emptying-trash = Vidage de la corbeille ({ $progress })...
+ emptied-trash = { trash } vidée
+ extracting =
+     Extraction de { $items } { $items ->
+         [one] élément
+        *[other] éléments
+-    } depuis "{ $from }" vers "{ $to }" ({ $progress })...
++    } depuis « { $from } » vers « { $to } » ({ $progress })...
+ extracted =
+     { $items } { $items ->
+         [one] élément extrait
+        *[other] éléments extraits
+-    } depuis "{ $from }" vers "{ $to }"
+-setting-executable-and-launching = Définition de "{ $name }" comme exécutable et lancement en cours
+-set-executable-and-launched = Défini "{ $name }" comme exécutable et lancé
++    } depuis « { $from } » vers « { $to } »
++setting-executable-and-launching = Définition de « { $name } » comme exécutable et lancement en cours
++set-executable-and-launched = Défini « { $name } » comme exécutable et lancé
+ moving =
+     Déplacement de { $items } { $items ->
+         [one] élément
+        *[other] éléments
+-    } depuis "{ $from }" vers "{ $to }" ({ $progress })...
++    } depuis « { $from } » vers « { $to } » ({ $progress })...
+ moved =
+     { $items } { $items ->
+         [one] élément déplacé
+        *[other] éléments déplacés
+-    } de "{ $from }" vers "{ $to }"
++    } de « { $from } » vers « { $to } »
+ permanently-deleting =
+     Suppression définitive de { $items } { $items ->
+         [one] élément
+@@ -287,18 +288,18 @@ permanently-deleted =
+         [one] élément supprimé
+        *[other] éléments supprimés
+     } définitivement
+-renaming = Renommage de "{ $from }" en "{ $to }"
+-renamed = "{ $from }" renommé en "{ $to }"
++renaming = Renommage de « { $from } » en « { $to } »
++renamed = « { $from } » renommé en « { $to } »
+ restoring =
+     Restauration de { $items } { $items ->
+         [one] élément
+        *[other] éléments
+-    } depuis la { trash } ({ $progress })...
++    } depuis la corbeille ({ $progress })...
+ restored =
+     { $items } { $items ->
+         [one] élément restauré
+        *[other] éléments restaurés
+-    } depuis la { trash }
++    } depuis la corbeille
+ unknown-folder = Dossier inconnu
+ 
+ ## Open with
+@@ -311,6 +312,11 @@ default-app = { $name } (par défaut)
+ show-details = Afficher les détails...
+ type = Type : { $mime }
+ items = Éléments : { $items }
++search-title = « { $term } » dans { $name }
++item-count = {$items} {$items ->
++    [one] élément
++   *[other] éléments
++}
+ item-size = Taille : { $size }
+ item-created = Créé : { $created }
+ item-modified = Modifié : { $modified }
+@@ -355,6 +361,8 @@ sort-by-trashed = Trier par date de suppression
+ 
+ change-wallpaper = Changer le fond d'écran...
+ desktop-appearance = Apparence du bureau...
++desktop-gather = Mettre toutes les icônes ici
++desktop-widgets = Ajouter des widgets...
+ display-settings = Paramètres d'affichage...
+ 
+ # Menu
+@@ -386,7 +394,7 @@ view = Affichage
+ grid-view = Affichage en grille
+ list-view = Affichage en liste
+ show-hidden-files = Afficher les fichiers cachés
+-list-directories-first = Lister les répertoires en premier
++list-directories-first = Afficher les dossiers en premier
+ gallery-preview = Aperçu de la galerie
+ menu-settings = Paramètres...
+ menu-about = À propos de Fichiers COSMIC...
+@@ -408,20 +416,20 @@ removing-from-recents =
+        *[other] éléments
+     } de { recents }
+ other-apps = Autres applications
+-set-permissions = Permissions définies pour "{ $name }" à { $mode }
++set-permissions = Permissions définies pour « { $name } » à { $mode }
+ repository = Dépôt
+ support = Support
+ eject = Éjecter
+ remove-from-recents = Retirer des récents
+ empty-trash-title = Vider la corbeille ?
+-setting-permissions = Définition des permissions pour "{ $name }" à { $mode }
++setting-permissions = Définition des permissions pour « { $name } » à { $mode }
+ removed-from-recents =
+     { $items } { $items ->
+         [one] élément supprimé
+        *[other] éléments supprimés
+     } de { recents }
+ progress-failed = { $percent }%, échec
+-type-to-search-select = Sélectionne le premier fichier ou dossier correspondant
++type-to-search-select = Sélectionner le premier fichier ou dossier correspondant
+ pasted-image = Image collée
+ pasted-text = Texte collé
+ pasted-video = Vidéo collée
+@@ -437,7 +445,7 @@ show-recents = Dossier Récents dans la barre latérale
+ copy-path = Copier le chemin
+ clear-recents-history = Effacer l'historique des Récents
+ mixed = Mixte
+-context-action-confirm-title = Exécuter "{ $name }" ?
++context-action-confirm-title = Exécuter « { $name } » ?
+ context-action-confirm-warning =
+     Cela exécutera sur { $items } { $items ->
+         [one] élément
+diff --git a/src/app.rs b/src/app.rs
+index 375c1d9..0089917 100644
+--- a/src/app.rs
++++ b/src/app.rs
+@@ -139,6 +139,8 @@ pub enum Action {
+     CosmicSettingsDesktop,
+     CosmicSettingsDisplays,
+     CosmicSettingsWallpaper,
++    DesktopGather,
++    DesktopWidgets,
+     DesktopViewOptions,
+     Delete,
+     EditHistory,
+@@ -212,6 +214,8 @@ impl Action {
+             Self::CosmicSettingsDesktop => Message::CosmicSettings("desktop"),
+             Self::CosmicSettingsDisplays => Message::CosmicSettings("displays"),
+             Self::CosmicSettingsWallpaper => Message::CosmicSettings("wallpaper"),
++            Self::DesktopGather => Message::DesktopGather,
++            Self::DesktopWidgets => Message::DesktopWidgets,
+             Self::Delete => Message::Delete(entity_opt),
+             Self::DesktopViewOptions => Message::DesktopViewOptions,
+             Self::EditHistory => Message::ToggleContextPage(ContextPage::EditHistory),
+@@ -346,6 +350,9 @@ pub enum Message {
+     Cut(Option<Entity>),
+     Delete(Option<Entity>),
+     DesktopConfig(DesktopConfig),
++    DesktopGather,
++    DesktopWidgets,
++    DesktopZones,
+     DesktopViewOptions,
+     DesktopDialogs(bool),
+     DialogCancel,
+@@ -730,6 +737,7 @@ pub struct App {
+     context_page: ContextPage,
+     dialog_pages: DialogPages,
+     dialog_text_input: widget::Id,
++    dialog_focus: Option<widget::Id>,
+     key_binds: HashMap<KeyBind, Action>,
+     margin: FxHashMap<window::Id, (f32, f32, f32, f32)>,
+     mime_app_cache: MimeAppCache,
+@@ -781,6 +789,7 @@ impl App {
+ 
+     fn push_dialog(&mut self, page: DialogPage, focus_id: Option<widget::Id>) -> Task<Message> {
+         let t = self.dialog_pages.push_back(page);
++        self.dialog_focus.clone_from(&focus_id);
+         if let Some(focus_id) = focus_id {
+             Task::batch([t, focus(focus_id)])
+         } else {
+@@ -1250,6 +1259,10 @@ impl App {
+     }
+ 
+     fn operation(&mut self, operation: Operation) -> Task<Message> {
++        if let Some(output) = self.active_screen() {
++            crate::bureau::desk().expect(&operation.new_paths(), output);
++        }
++
+         let id = self.pending_operation_id;
+         let controller = Controller::default();
+         let compio_tx = self.compio_tx.clone();
+@@ -1326,8 +1339,17 @@ impl App {
+         let mut op_sel = OperationSelection::default();
+         for (id, op_sel_pending) in completed {
+             op_sel.ignored.extend(op_sel_pending.ignored);
++            let selected = op_sel_pending.selected.clone();
+             op_sel.selected.extend(op_sel_pending.selected);
+             if let Some((op, _)) = self.pending_operations.remove(&id) {
++                // Givre: what is made from a desktop shows on the same screen
++                if !op.new_paths().is_empty()
++                    && let Some(output) = self.active_screen()
++                    && crate::bureau::desk().made(&selected, output)
++                {
++                    commands.push(self.update_desktop());
++                }
++
+                 // Show toast for some operations
+                 if let Some(description) = op.toast() {
+                     if let Operation::Delete { ref paths } = op {
+@@ -1353,6 +1375,10 @@ impl App {
+ 
+                 // If a favorite for a path has been renamed or moved, update it.
+                 if let Operation::Rename { ref from, ref to } = op {
++                    // A window of Files leaves that to the desktop, which sees the new name by itself
++                    if matches!(self.mode, Mode::Desktop) {
++                        crate::bureau::desk().rename(from, to);
++                    }
+                     if self.update_favorites([(from, to)].as_slice()) {
+                         commands.push(self.update_config());
+                     }
+@@ -1678,6 +1704,14 @@ impl App {
+         Task::batch(commands)
+     }
+ 
++    /// Givre: the screen of the desktop that the person has used last.
++    fn active_screen(&self) -> Option<&String> {
++        match &self.tab_model.active_data::<Tab>()?.location {
++            Location::Desktop(_, output, _) => Some(output),
++            _ => None,
++        }
++    }
++
+     fn update_desktop(&mut self) -> Task<Message> {
+         let needs_reload: Box<[_]> = (self.tab_model.iter())
+             .filter_map(|entity| {
+@@ -2399,6 +2433,7 @@ impl Application for App {
+             context_page: ContextPage::Preview(None, PreviewKind::Selected),
+             dialog_pages: DialogPages::new(),
+             dialog_text_input: widget::Id::new("Dialog Text Input"),
++            dialog_focus: None,
+             key_binds,
+             margin: FxHashMap::default(),
+             mime_app_cache: MimeAppCache::new(),
+@@ -2991,6 +3026,23 @@ impl Application for App {
+                     }
+                 }
+             }
++            // Handling any message lays the desktop out again
++            Message::DesktopZones => {}
++            Message::DesktopGather => {
++                if let Some(output) = self.active_screen() {
++                    crate::bureau::desk().gather(output);
++                    return self.update_desktop();
++                }
++            }
++            Message::DesktopWidgets => {
++                let mut command = process::Command::new("givre-widgets");
++                command.arg("--galerie");
++                // The widgets go to the screen where the menu was opened
++                command.args(self.active_screen());
++                if let Err(err) = spawn_detached(&mut command) {
++                    log::warn!("failed to run givre-widgets: {err}");
++                }
++            }
+             Message::Delete(entity_opt) => {
+                 let entity = entity_opt.unwrap_or_else(|| self.tab_model.active());
+                 if let Some(tab) = self.tab_model.data::<Tab>(entity) {
+@@ -3075,7 +3127,17 @@ impl Application for App {
+                         let (id, command) = window::open(settings);
+                         self.windows
+                             .insert(id, Window::new(WindowKind::Dialogs(widget::Id::unique())));
+-                        return command.map(|_id| cosmic::Action::None);
++                        // Givre: nothing could take the keyboard before the window was there
++                        let field = self.dialog_text_input.clone();
++                        let wanted = self.dialog_focus.take();
++                        let mut then = vec![focus(wanted.unwrap_or_else(|| field.clone()))];
++                        if let Some(DialogPage::RenameItem { name, .. }) = self.dialog_pages.front()
++                        {
++                            then.push(widget::text_input::select_until_last(field, name, '.'));
++                        }
++                        return command
++                            .map(|_id| cosmic::Action::None)
++                            .chain(Task::batch(then));
+                     }
+ 
+                     let tasks = self
+@@ -3340,14 +3402,21 @@ impl Application for App {
+                     }
+ 
+                     // Uncaptured keys with only shift modifiers go to the search or location box
+-                    if matches!(self.mode, Mode::App)
++                    // Givre: on the desktop they select the icon that starts with them
++                    let on_desktop = matches!(self.mode, Mode::Desktop);
++                    if (matches!(self.mode, Mode::App) || on_desktop)
+                         && !modifiers.logo()
+                         && !modifiers.control()
+                         && !modifiers.alt()
+                         && matches!(key, Key::Character(_))
+                         && let Some(text) = text
+                     {
+-                        match self.config.type_to_search {
++                        let type_to_search = if on_desktop {
++                            TypeToSearch::SelectByPrefix
++                        } else {
++                            self.config.type_to_search
++                        };
++                        match type_to_search {
+                             TypeToSearch::Recursive => {
+                                 let mut term = self.search_get().unwrap_or_default().to_string();
+                                 term.push_str(&text);
+@@ -3635,6 +3704,19 @@ impl Application for App {
+             Message::NotifyEvents(events) => {
+                 log::debug!("{events:?}");
+ 
++                // Givre: a new name given by another program keeps the place of the icon
++                if matches!(self.mode, Mode::Desktop) {
++                    for event in &events {
++                        if let (
++                            notify::EventKind::Modify(notify::event::ModifyKind::Name(_)),
++                            [from, to],
++                        ) = (event.kind, event.paths.as_slice())
++                        {
++                            crate::bureau::desk().renamed(from, to);
++                        }
++                    }
++                }
++
+                 let mut needs_reload = Vec::new();
+                 let entities: Box<[_]> = self.tab_model.iter().collect();
+                 for entity in entities {
+@@ -4512,6 +4594,13 @@ impl Application for App {
+                         tab::Command::DropFiles(to, from) => {
+                             commands.push(self.update(Message::PasteContents(to, from)));
+                         }
++                        tab::Command::DesktopArrived(paths) => {
++                            commands.push(self.update_desktop());
++                            if let Some(tab) = self.tab_model.data::<Tab>(entity) {
++                                let location = tab.location.clone();
++                                commands.push(self.update_tab(entity, location, Some(paths)));
++                            }
++                        }
+                         tab::Command::ClearRecents => {
+                             match recently_used_xbel::clear_recently_used() {
+                                 Ok(()) => {}
+@@ -5222,6 +5311,10 @@ impl Application for App {
+                             }
+                         };
+ 
++                        // The icons of this screen were on another one
++                        crate::bureau::desk().plug(&display);
++                        let others = self.update_desktop();
++
+                         let (entity, command) = self.open_tab_entity(
+                             Location::Desktop(crate::desktop_dir(), display, self.config.desktop),
+                             false,
+@@ -5232,6 +5325,7 @@ impl Application for App {
+                         self.windows
+                             .insert(surface_id, Window::new(WindowKind::Desktop(entity)));
+                         return Task::batch([
++                            others,
+                             command,
+                             cosmic::task::message(cosmic::Action::Surface(
+                                 cosmic::surface::action::app_layer_shell(
+@@ -5269,8 +5363,13 @@ impl Application for App {
+                         match self.surface_ids.remove(&output) {
+                             Some(surface_id) => {
+                                 self.remove_window(&surface_id);
+-                                self.surface_names.remove(&surface_id);
+-                                return destroy_layer_surface(surface_id);
++                                if let Some(name) = self.surface_names.remove(&surface_id) {
++                                    crate::bureau::desk().unplug(&name);
++                                }
++                                return Task::batch([
++                                    destroy_layer_surface(surface_id),
++                                    self.update_desktop(),
++                                ]);
+                             }
+                             None => {
+                                 log::warn!("output {}: no surface found", output.id());
+@@ -5312,7 +5411,12 @@ impl Application for App {
+                     self.size = Some(size);
+                 } else {
+                     #[cfg(all(feature = "wayland", feature = "desktop-applet"))]
+-                    self.layer_sizes.insert(window_id, size);
++                    // Its first size means that the compositor has put the surface in place
++                    if self.layer_sizes.insert(window_id, size).is_none()
++                        && let Some(output) = self.surface_names.get(&window_id)
++                    {
++                        crate::bureau::desk().announce(output);
++                    }
+                 }
+             }
+             Message::Eject => {
+@@ -6022,13 +6126,11 @@ impl Application for App {
+             }
+             DialogPage::PermanentlyDelete { paths } => {
+                 let target = if paths.len() == 1 {
+-                    format!(
+-                        "\"{}\"",
+-                        paths[0].file_name().map_or_else(
+-                            || paths[0].to_string_lossy(),
+-                            std::ffi::OsStr::to_string_lossy
+-                        )
+-                    )
++                    let name = paths[0].file_name().map_or_else(
++                        || paths[0].to_string_lossy(),
++                        std::ffi::OsStr::to_string_lossy,
++                    );
++                    fl!("quoted-name", name = name)
+                 } else {
+                     fl!("selected-items", items = paths.len())
+                 };
+@@ -6050,7 +6152,7 @@ impl Application for App {
+             }
+             DialogPage::DeleteTrash { items } => {
+                 let target = if items.len() == 1 {
+-                    format!("\"{}\"", items[0].name.to_string_lossy())
++                    fl!("quoted-name", name = items[0].name.to_string_lossy())
+                 } else {
+                     fl!("selected-items", items = items.len())
+                 };
+@@ -6761,6 +6863,20 @@ impl Application for App {
+                     },
+                 )
+             }),
++            // The icons make room as soon as a widget moves
++            #[cfg(feature = "desktop-applet")]
++            Subscription::run(|| {
++                stream::channel(
++                    1,
++                    |mut output: futures::channel::mpsc::Sender<Message>| async move {
++                        let _watcher = crate::bureau::watch_zones(move || {
++                            // A full queue already holds the same news
++                            _ = output.try_send(Message::DesktopZones);
++                        });
++                        std::future::pending().await
++                    },
++                )
++            }),
+             #[cfg(feature = "desktop")]
+             Subscription::run(|| {
+                 stream::channel(
+diff --git a/src/bureau.rs b/src/bureau.rs
+new file mode 100644
+index 0000000..d69be34
+--- /dev/null
++++ b/src/bureau.rs
+@@ -0,0 +1,732 @@
++// SPDX-License-Identifier: GPL-3.0-only
++//! Givre: icons stay where the person puts them on the desktop.
++//! Cells are (column, row). Names without a place fill the first free cells, column by column.
++
++use std::collections::{BTreeMap, HashMap, HashSet};
++use std::path::{Path, PathBuf};
++use std::sync::{LazyLock, Mutex, MutexGuard};
++use std::time::SystemTime;
++
++use notify_debouncer_full::notify;
++use serde::{Deserialize, Serialize};
++
++pub type Cell = (usize, usize);
++
++/// The bottom of a cell is empty, even under a name of two lines: a widget may cover it.
++const BLANK: f32 = 16.0;
++
++/// Size of the grid of one screen, in logical pixels.
++#[derive(Clone, Copy, Debug, PartialEq)]
++pub struct Grid {
++    pub cols: usize,
++    pub rows: usize,
++    pub pitch: (f32, f32),
++    pub item: (f32, f32),
++    pub origin: (f32, f32),
++}
++
++impl Grid {
++    pub fn cell_at(&self, x: f32, y: f32) -> Cell {
++        let axis = |v: f32, origin: f32, pitch: f32, count: usize| {
++            (((v - origin) / pitch).max(0.0) as usize).min(count.saturating_sub(1))
++        };
++        (
++            axis(x, self.origin.0, self.pitch.0, self.cols),
++            axis(y, self.origin.1, self.pitch.1, self.rows),
++        )
++    }
++
++    /// Cells hidden by the widgets.
++    fn covered(&self, zones: &[[f32; 4]]) -> HashSet<Cell> {
++        let mut cells = HashSet::new();
++        for col in 0..self.cols {
++            for row in 0..self.rows {
++                let x = self.origin.0 + col as f32 * self.pitch.0;
++                let y = self.origin.1 + row as f32 * self.pitch.1;
++                if zones.iter().any(|[zx, zy, zw, zh]| {
++                    x < zx + zw && *zx < x + self.item.0 && y < zy + zh && *zy < y + self.item.1 - BLANK
++                }) {
++                    cells.insert((col, row));
++                }
++            }
++        }
++        cells
++    }
++}
++
++/// Written by givre-widgets, in a folder of its own so that it can be watched.
++fn zones_file() -> Option<PathBuf> {
++    dirs::runtime_dir().map(|dir| dir.join("givre-bureau/widgets.json"))
++}
++
++/// Written by us for givre-widgets: when the icons of each screen came in place. Two surfaces of the
++/// same layer are stacked in the order of their arrival, and the widgets must be above the icons.
++fn arrivals_file() -> Option<PathBuf> {
++    dirs::runtime_dir().map(|dir| dir.join("givre-bureau/bureau.json"))
++}
++
++/// Calls `changed` each time the widgets write their places. Stops when dropped.
++pub fn watch_zones(mut changed: impl FnMut() + Send + 'static) -> Option<notify::RecommendedWatcher> {
++    use notify::Watcher;
++    let file = zones_file()?;
++    let dir = file.parent()?.to_owned();
++    let result = std::fs::create_dir_all(&dir).map_err(notify::Error::io).and_then(|()| {
++        let mut watcher = notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
++            if event.is_ok_and(|event| !event.kind.is_access() && event.paths.contains(&file)) {
++                changed();
++            }
++        })?;
++        watcher.watch(&dir, notify::RecursiveMode::NonRecursive)?;
++        Ok(watcher)
++    });
++    result.map_err(|err| log::warn!("failed to watch the widgets: {err}")).ok()
++}
++
++#[derive(Default, Deserialize, Serialize)]
++#[serde(default)]
++struct Saved {
++    places: BTreeMap<String, Cell>,
++    /// The screen of the icons: the first one ever seen, until the person asks for another.
++    home: Option<String>,
++    /// The screen of those that have been put on another one.
++    screens: BTreeMap<String, String>,
++}
++
++#[derive(Default)]
++pub struct Desk {
++    saved: Saved,
++    file: Option<PathBuf>,
++    zones: HashMap<String, Vec<[f32; 4]>>,
++    zones_time: Option<SystemTime>,
++    arrivals: BTreeMap<String, u64>,
++    /// The screens that are there, in the order of their arrival.
++    outputs: Vec<String>,
++    /// Names that have just been dropped at a place of their own.
++    dropped: HashSet<String>,
++    /// Names that an operation is about to make: their screen is already chosen.
++    expected: HashSet<String>,
++    /// What each screen shows now.
++    shown: HashMap<String, (Grid, Vec<(String, Cell)>)>,
++    held: Held,
++}
++
++/// What the person holds with the pointer.
++#[derive(Default)]
++struct Held {
++    /// Where the pointer is in the cell of the icon that it has taken.
++    at: (f32, f32),
++    /// The icons, with their cells counted from that one.
++    shape: Vec<(String, (i64, i64))>,
++}
++
++static DESK: LazyLock<Mutex<Desk>> = LazyLock::new(|| {
++    let file = dirs::state_dir().map(|dir| dir.join("givre/bureau.json"));
++    let saved = file
++        .as_deref()
++        .and_then(|file| std::fs::read(file).ok())
++        .and_then(|data| serde_json::from_slice(&data).ok())
++        .unwrap_or_default();
++    Mutex::new(Desk {
++        saved,
++        file,
++        ..Desk::default()
++    })
++});
++
++pub fn desk() -> MutexGuard<'static, Desk> {
++    DESK.lock().unwrap_or_else(|err| err.into_inner())
++}
++
++impl Desk {
++    /// Reads the places taken by the widgets, only when the file has changed.
++    fn read_zones(&mut self) {
++        let Some(file) = zones_file() else {
++            return;
++        };
++        let time = file.metadata().and_then(|meta| meta.modified()).ok();
++        if time != self.zones_time {
++            self.zones_time = time;
++            self.zones = std::fs::read(file)
++                .ok()
++                .and_then(|data| serde_json::from_slice(&data).ok())
++                .unwrap_or_default();
++        }
++    }
++
++    pub fn plug(&mut self, output: &str) {
++        if !self.outputs.iter().any(|known| known == output) {
++            self.outputs.push(output.to_owned());
++        }
++        if self.saved.home.is_none() && !output.is_empty() {
++            self.saved.home = Some(output.to_owned());
++            self.save();
++        }
++    }
++
++    pub fn unplug(&mut self, output: &str) {
++        self.outputs.retain(|known| known != output);
++        self.shown.remove(output);
++    }
++
++    pub fn has_other_screens(&self) -> bool {
++        self.outputs.len() > 1
++    }
++
++    /// The screen where the icon lives, even while it is not there.
++    fn own_screen(&self, name: &str) -> Option<&String> {
++        self.saved.screens.get(name).or(self.saved.home.as_ref())
++    }
++
++    /// Each icon is on one screen: its own if it is there.
++    pub fn is_here(&self, name: &str, output: &str) -> bool {
++        let there = |screen: &&String| self.outputs.contains(screen);
++        let shown = self
++            .own_screen(name)
++            .filter(there)
++            .or(self.saved.home.as_ref().filter(there))
++            .or(self.outputs.first());
++        shown.is_none_or(|shown| shown == output)
++    }
++
++    /// True if the icon was shown on another screen. While its own screen is away, moving it on the
++    /// one that shows it instead is not a choice: it goes back when its screen does.
++    fn settle(&mut self, name: &str, output: &str) -> bool {
++        let moved = !self.is_here(name, output);
++        let away = self.own_screen(name).is_some_and(|own| !self.outputs.contains(own));
++        if away && !moved {
++            return false;
++        }
++        if self.saved.home.as_deref() == Some(output) {
++            self.saved.screens.remove(name);
++        } else {
++            self.saved.screens.insert(name.to_owned(), output.to_owned());
++        }
++        moved
++    }
++
++    /// All the icons on this screen.
++    pub fn gather(&mut self, output: &str) {
++        self.saved.home = Some(output.to_owned());
++        self.saved.screens.clear();
++        self.save();
++    }
++
++    /// These are about to be made from this screen: those that are new will show there.
++    pub fn expect(&mut self, paths: &[PathBuf], output: &str) {
++        for (path, name) in on_desktop(paths) {
++            if !self.dropped.remove(&name) && !path.exists() {
++                self.saved.places.remove(&name);
++                self.settle(&name, output);
++                self.save();
++            }
++            self.expected.insert(name);
++        }
++    }
++
++    /// These have just been made from this screen, maybe under names that nobody could expect
++    /// ("x (Copy)"). True if one of them was shown on another screen.
++    pub fn made(&mut self, paths: &[PathBuf], output: &str) -> bool {
++        let mut moved = false;
++        for (_, name) in on_desktop(paths) {
++            if !self.expected.remove(&name) {
++                self.saved.places.remove(&name);
++                moved |= self.settle(&name, output);
++                self.save();
++            }
++        }
++        moved
++    }
++
++    /// One cell for each name, in the order received.
++    pub fn layout(&mut self, names: &[&str], output: &str, grid: &Grid) -> Vec<Cell> {
++        self.read_zones();
++        let covered = match self.zones.get(output) {
++            Some(zones) => grid.covered(zones),
++            None => HashSet::new(),
++        };
++        let mut taken = covered.clone();
++        let mut cells: Vec<Option<Cell>> = vec![None; names.len()];
++        // The icons of a screen that is not there come after those who live here
++        for guests in [false, true] {
++            for (name, cell) in names.iter().zip(&mut cells) {
++                if self.is_guest(name, output) == guests {
++                    *cell = self.saved.places.get(*name).copied().filter(|cell| {
++                        cell.0 < grid.cols && cell.1 < grid.rows && taken.insert(*cell)
++                    });
++                }
++            }
++        }
++        let mut free = (0usize..)
++            .map(|i| {
++                let page = i / (grid.cols * grid.rows);
++                let i = i % (grid.cols * grid.rows);
++                (i / grid.rows, page * grid.rows + i % grid.rows)
++            })
++            .filter(|cell| !taken.contains(cell));
++        for cell in cells.iter_mut().filter(|cell| cell.is_none()) {
++            *cell = free.next();
++        }
++        let cells: Vec<Cell> = cells.into_iter().flatten().collect();
++        let icons = names.iter().map(|name| (*name).to_owned()).zip(cells.iter().copied());
++        self.shown.insert(output.to_owned(), (*grid, icons.collect()));
++        cells
++    }
++
++    fn is_guest(&self, name: &str, output: &str) -> bool {
++        self.own_screen(name).is_some_and(|own| own != output)
++    }
++
++    /// The icons of this screen stay where they are now, even without having been placed.
++    fn hold(&mut self, output: &str) {
++        let Some((grid, icons)) = self.shown.remove(output) else {
++            return;
++        };
++        for (name, cell) in &icons {
++            // A place that this screen cannot show belongs to another one: it is not lost.
++            let elsewhere = self.saved.places.get(name).is_some_and(|saved| saved != cell);
++            if !elsewhere && !self.is_guest(name, output) && cell.1 < grid.rows {
++                self.saved.places.insert(name.clone(), *cell);
++            }
++        }
++        self.shown.insert(output.to_owned(), (grid, icons));
++    }
++
++    /// The person starts to move these icons, with the pointer at `x`, `y`.
++    pub fn take(&mut self, paths: &[PathBuf], x: f32, y: f32, output: &str) {
++        self.hold(output);
++        let Some((grid, icons)) = self.shown.get(output) else {
++            return;
++        };
++        let (col, row) = grid.cell_at(x, y);
++        let taken: HashSet<String> = on_desktop(paths).map(|(_, name)| name).collect();
++        self.held = Held {
++            at: (
++                x - grid.origin.0 - col as f32 * grid.pitch.0,
++                y - grid.origin.1 - row as f32 * grid.pitch.1,
++            ),
++            shape: icons
++                .iter()
++                .filter(|(name, _)| taken.contains(name))
++                .map(|(name, (c, r))| {
++                    (name.clone(), (*c as i64 - col as i64, *r as i64 - row as i64))
++                })
++                .collect(),
++        };
++    }
++
++    /// Those that were taken on a desktop go where the person sees them, the others under the
++    /// pointer. True if one of them comes from another screen.
++    pub fn land(&mut self, paths: &[PathBuf], x: f32, y: f32, output: &str) -> bool {
++        let Some((grid, _)) = self.shown.get(output) else {
++            return false;
++        };
++        let grid = *grid;
++        let (col, row) = grid.cell_at(x, y);
++        let under = (col as i64, row as i64);
++        let held = std::mem::take(&mut self.held);
++        let nearest = |v: f32, at: f32, origin: f32, pitch: f32| ((v - at - origin) / pitch).round();
++        let taken = (
++            nearest(x, held.at.0, grid.origin.0, grid.pitch.0) as i64,
++            nearest(y, held.at.1, grid.origin.1, grid.pitch.1) as i64,
++        );
++        let desktop = crate::desktop_dir();
++        let wanted: Vec<(String, (i64, i64))> = paths
++            .iter()
++            .filter_map(|path| {
++                let name = path.file_name()?.to_string_lossy().into_owned();
++                let own = held.shape.iter().find(|(own, _)| *own == name);
++                let cell = match own.filter(|_| path.parent() == Some(&*desktop)) {
++                    // Several icons move together and keep their shape
++                    Some((_, (c, r))) => (taken.0 + c, taken.1 + r),
++                    None => under,
++                };
++                Some((name, cell))
++            })
++            .collect();
++        self.put(&wanted, output)
++    }
++
++    /// Puts the names at the cells asked, or at the nearest free ones. Nothing else moves.
++    fn put(&mut self, wanted: &[(String, (i64, i64))], output: &str) -> bool {
++        self.read_zones();
++        self.hold(output);
++        self.dropped.clear();
++        let Some((grid, icons)) = self.shown.get(output) else {
++            return false;
++        };
++        let grid = *grid;
++        let mut taken = match self.zones.get(output) {
++            Some(zones) => grid.covered(zones),
++            None => HashSet::new(),
++        };
++        let stays = |name: &String| wanted.iter().all(|(other, _)| other != name);
++        taken.extend(icons.iter().filter(|(name, _)| stays(name)).map(|(_, cell)| *cell));
++        let mut moved = false;
++        for (name, (col, row)) in wanted {
++            moved |= self.settle(name, output);
++            self.dropped.insert(name.clone());
++            let col = (*col).clamp(0, grid.cols as i64 - 1);
++            let row = (*row).clamp(0, grid.rows as i64 - 1);
++            let nearest = (0..grid.cols)
++                .flat_map(|c| (0..grid.rows).map(move |r| (c, r)))
++                .filter(|cell| !taken.contains(cell))
++                .min_by_key(|(c, r)| {
++                    let (dc, dr) = (*c as i64 - col, *r as i64 - row);
++                    (dc * dc + dr * dr, *c, *r)
++                });
++            if let Some(cell) = nearest {
++                taken.insert(cell);
++                self.saved.places.insert(name.clone(), cell);
++            }
++        }
++        self.save();
++        moved
++    }
++
++    /// The icon stays where the person sees it, also when nobody has ever moved it.
++    pub fn rename(&mut self, from: &Path, to: &Path) {
++        let desktop = crate::desktop_dir();
++        if from.parent() != Some(&*desktop) || to.parent() != Some(&*desktop) {
++            return;
++        }
++        let name = |path: &Path| path.file_name().map(|name| name.to_string_lossy().into_owned());
++        if let (Some(from), Some(to)) = (name(from), name(to)) {
++            let outputs: Vec<String> = self.shown.keys().cloned().collect();
++            for output in outputs {
++                if self.shown[&output].1.iter().any(|(name, _)| *name == from) {
++                    self.hold(&output);
++                }
++            }
++            for (name, _) in self.shown.values_mut().flat_map(|(_, icons)| icons) {
++                if *name == from {
++                    name.clone_from(&to);
++                }
++            }
++            let cell = self.saved.places.remove(&from);
++            let screen = self.saved.screens.remove(&from);
++            if cell.is_none() && screen.is_none() {
++                return;
++            }
++            if let Some(cell) = cell {
++                self.saved.places.insert(to.clone(), cell);
++            }
++            if let Some(screen) = screen {
++                self.saved.screens.insert(to, screen);
++            }
++            self.save();
++        }
++    }
++
++    /// Something on the desktop has a new name: a window of Files, a terminal or the assistant did it.
++    /// An editor that saves its text through a second file has not given a new name.
++    pub fn renamed(&mut self, from: &Path, to: &Path) {
++        let taken = to.file_name().is_some_and(|to| {
++            let to = to.to_string_lossy();
++            self.shown.values().any(|(_, icons)| icons.iter().any(|(name, _)| *name == to))
++        });
++        if !taken && !from.exists() {
++            self.rename(from, to);
++        }
++    }
++
++    /// Back to the automatic order on this screen.
++    pub fn tidy(&mut self, output: &str) {
++        let mut places = std::mem::take(&mut self.saved.places);
++        places.retain(|name, _| !self.is_here(name, output));
++        self.saved.places = places;
++        self.save();
++    }
++
++    /// Tells the widgets that the icons of this screen have just come in place.
++    pub fn announce(&mut self, output: &str) {
++        let now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH);
++        self.arrivals.insert(output.to_owned(), now.map_or(0, |time| time.as_nanos() as u64));
++        if let Some(file) = arrivals_file()
++            && let Err(err) = write(&file, &self.arrivals)
++        {
++            log::warn!("failed to tell the widgets about the desktop: {err}");
++        }
++    }
++
++    fn save(&self) {
++        if let Some(file) = &self.file
++            && let Err(err) = write(file, &self.saved)
++        {
++            log::warn!("failed to save the places of the desktop icons: {err}");
++        }
++    }
++}
++
++/// Those that are on the desktop, with their name.
++fn on_desktop(paths: &[PathBuf]) -> impl Iterator<Item = (&PathBuf, String)> {
++    let desktop = crate::desktop_dir();
++    paths.iter().filter(move |path| path.parent() == Some(&*desktop)).filter_map(|path| {
++        Some((path, path.file_name()?.to_string_lossy().into_owned()))
++    })
++}
++
++/// Written beside then renamed: a power cut never leaves half a file.
++fn write(file: &Path, data: &impl Serialize) -> std::io::Result<()> {
++    if let Some(dir) = file.parent() {
++        std::fs::create_dir_all(dir)?;
++    }
++    let new = file.with_extension("new");
++    std::fs::write(&new, serde_json::to_vec(data)?)?;
++    std::fs::rename(new, file)
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    const GRID: Grid = Grid {
++        cols: 4,
++        rows: 3,
++        pitch: (100.0, 100.0),
++        item: (90.0, 90.0),
++        origin: (0.0, 0.0),
++    };
++
++    fn put(desk: &mut Desk, name: &str, cell: (i64, i64), output: &str) -> bool {
++        if !desk.shown.contains_key(output) {
++            desk.layout(&[], output, &GRID);
++        }
++        desk.put(&[(name.into(), cell)], output)
++    }
++
++    fn on_desk(name: &str) -> PathBuf {
++        crate::desktop_dir().join(name)
++    }
++
++    #[test]
++    fn automatic_order_goes_down_then_right() {
++        let cells = Desk::default().layout(&["a", "b", "c", "d"], "A", &GRID);
++        assert_eq!(cells, [(0, 0), (0, 1), (0, 2), (1, 0)]);
++    }
++
++    #[test]
++    fn too_many_names_continue_below() {
++        let names: Vec<String> = (0..13).map(|i| i.to_string()).collect();
++        let names: Vec<&str> = names.iter().map(String::as_str).collect();
++        let cells = Desk::default().layout(&names, "A", &GRID);
++        assert_eq!(cells.len(), 13);
++        assert_eq!(cells[12], (0, 3));
++    }
++
++    #[test]
++    fn moving_one_leaves_the_others() {
++        let mut desk = Desk::default();
++        desk.layout(&["a", "b", "c"], "A", &GRID);
++        put(&mut desk, "a", (3, 1), "A");
++        let cells = desk.layout(&["a", "b", "c", "new"], "A", &GRID);
++        assert_eq!(cells, [(3, 1), (0, 1), (0, 2), (0, 0)]);
++    }
++
++    #[test]
++    fn a_taken_cell_sends_to_the_nearest() {
++        let mut desk = Desk::default();
++        desk.layout(&["a", "b"], "A", &GRID);
++        put(&mut desk, "a", (0, 1), "A");
++        let cells = desk.layout(&["a", "b"], "A", &GRID);
++        assert_eq!(cells[1], (0, 1));
++        assert_eq!(cells[0], (0, 0));
++    }
++
++    #[test]
++    fn outside_the_screen_comes_back_inside() {
++        let mut desk = Desk::default();
++        put(&mut desk, "a", (-4, 99), "A");
++        assert_eq!(desk.layout(&["a"], "A", &GRID), [(0, 2)]);
++    }
++
++    #[test]
++    fn a_smaller_screen_does_not_lose_places() {
++        let mut desk = Desk::default();
++        put(&mut desk, "a", (3, 2), "A");
++        let small = Grid { cols: 2, rows: 2, ..GRID };
++        assert_eq!(desk.layout(&["a", "b"], "B", &small), [(0, 0), (0, 1)]);
++        put(&mut desk, "b", (1, 1), "B");
++        assert_eq!(desk.layout(&["a", "b"], "A", &GRID), [(3, 2), (1, 1)]);
++    }
++
++    #[test]
++    fn widgets_are_never_on_an_icon() {
++        let mut desk = Desk::default();
++        put(&mut desk, "a", (0, 0), "A");
++        desk.zones.insert("A".into(), vec![[0.0, 0.0, 150.0, 95.0]]);
++        // covers (0,0) and (1,0)
++        assert_eq!(desk.layout(&["a", "b"], "A", &GRID), [(0, 1), (0, 2)]);
++        // the widget goes away: the icon is back at its place
++        desk.zones.clear();
++        assert_eq!(desk.layout(&["a", "b"], "A", &GRID), [(0, 0), (0, 1)]);
++    }
++
++    fn two_screens() -> Desk {
++        let mut desk = Desk::default();
++        desk.plug("A");
++        desk.plug("B");
++        desk
++    }
++
++    #[test]
++    fn an_icon_is_on_one_screen_only() {
++        let mut desk = two_screens();
++        assert!(desk.is_here("a", "A") && !desk.is_here("a", "B"));
++        assert!(put(&mut desk, "a", (2, 1), "B"));
++        assert!(!desk.is_here("a", "A") && desk.is_here("a", "B"));
++        assert_eq!(desk.layout(&["a"], "B", &GRID), [(2, 1)]);
++        // moving on the same screen changes nothing for the other one
++        assert!(!put(&mut desk, "a", (0, 1), "B"));
++        assert!(put(&mut desk, "a", (0, 1), "A"));
++        // the order in which the screens wake up changes nothing
++        desk.unplug("A");
++        desk.plug("A");
++        assert!(desk.is_here("a", "A") && desk.is_here("new", "A") && !desk.is_here("new", "B"));
++        desk.gather("B");
++        assert!(desk.is_here("a", "B") && desk.is_here("new", "B"));
++    }
++
++    #[test]
++    fn a_screen_that_goes_away_lends_its_icons() {
++        let mut desk = two_screens();
++        put(&mut desk, "a", (1, 0), "B");
++        put(&mut desk, "z", (1, 0), "A");
++        desk.unplug("B");
++        assert!(desk.is_here("a", "A"));
++        // the one that lives here keeps its place, the guest takes a free one
++        assert_eq!(desk.layout(&["a", "z"], "A", &GRID), [(0, 0), (1, 0)]);
++        // arranging the first screen does not lose the place of the guest
++        put(&mut desk, "z", (3, 2), "A");
++        desk.plug("B");
++        assert!(desk.is_here("a", "B") && !desk.is_here("a", "A"));
++        assert_eq!(desk.layout(&["a"], "B", &GRID), [(1, 0)]);
++        // the first one goes away: the same
++        desk.unplug("A");
++        assert!(desk.is_here("z", "B"));
++        desk.plug("A");
++        assert!(desk.is_here("z", "A") && !desk.is_here("z", "B"));
++    }
++
++    #[test]
++    fn moving_an_icon_while_its_screen_is_off_is_not_a_choice_of_screen() {
++        let mut desk = two_screens();
++        put(&mut desk, "a", (0, 0), "A");
++        put(&mut desk, "b", (0, 1), "B");
++        desk.unplug("A");
++        assert!(!put(&mut desk, "a", (2, 1), "B"));
++        desk.expect(&[on_desk("givre test new")], "B");
++        desk.plug("A");
++        assert!(desk.is_here("a", "A") && !desk.is_here("a", "B"));
++        assert!(desk.is_here("givre test new", "A"));
++        assert_eq!(desk.layout(&["a"], "A", &GRID), [(2, 1)]);
++        // "b" is shown on A while B is away: putting it on a third screen is a choice
++        desk.unplug("B");
++        desk.plug("C");
++        assert!(!put(&mut desk, "b", (1, 1), "A") && put(&mut desk, "b", (1, 1), "C"));
++        desk.plug("B");
++        assert!(desk.is_here("b", "C") && !desk.is_here("b", "B"));
++    }
++
++    #[test]
++    fn icons_land_where_the_person_sees_them() {
++        let mut desk = two_screens();
++        desk.layout(&["a", "b", "c", "d"], "A", &GRID);
++        desk.layout(&["e"], "B", &GRID);
++        // "b" is taken by its right bottom corner, with "a" above it
++        desk.take(&[on_desk("a"), on_desk("b")], 85.0, 185.0, "A");
++        // the pointer is in the third column, but the picture is nearer to the second one
++        assert!(desk.land(&[on_desk("a"), on_desk("b")], 215.0, 180.0, "B"));
++        assert_eq!(desk.layout(&["a", "b", "e"], "B", &GRID), [(1, 0), (1, 1), (0, 0)]);
++        // nothing has moved on the screen that they have left
++        assert_eq!(desk.layout(&["c", "d"], "A", &GRID), [(0, 2), (1, 0)]);
++        // a file of the same name that comes from a folder goes under the pointer
++        desk.take(&[on_desk("c")], 85.0, 285.0, "A");
++        desk.land(&[PathBuf::from("/tmp/c")], 215.0, 180.0, "A");
++        assert_eq!(desk.layout(&["c", "d"], "A", &GRID), [(2, 1), (1, 0)]);
++    }
++
++    #[test]
++    fn a_new_file_shows_where_it_was_made() {
++        let mut desk = two_screens();
++        let name = "givre test 7c1f";
++        let path = [on_desk(name)];
++        // left by a file of the same name, removed since
++        desk.saved.places.insert(name.into(), (3, 2));
++        desk.expect(&path, "B");
++        assert!(desk.is_here(name, "B"));
++        assert_eq!(desk.layout(&[name], "B", &GRID), [(0, 0)]);
++        assert!(!desk.made(&path, "A"));
++        // a drop has its own place: the operation that follows does not take it away
++        put(&mut desk, name, (2, 2), "A");
++        desk.expect(&path, "B");
++        assert!(!desk.made(&path, "B"));
++        assert!(desk.is_here(name, "A"));
++        assert_eq!(desk.layout(&[name], "A", &GRID), [(2, 2)]);
++        // a name that nobody could expect, used before on the other screen
++        let copy = [on_desk("givre test 7c1f (Copy)")];
++        assert!(desk.made(&copy, "B") && desk.is_here("givre test 7c1f (Copy)", "B"));
++        assert!(desk.made(&copy, "A") && desk.is_here("givre test 7c1f (Copy)", "A"));
++        // elsewhere than on the desktop: nothing
++        assert!(!desk.made(&[PathBuf::from("/tmp/x")], "B") && desk.is_here("x", "A"));
++    }
++
++    #[test]
++    fn a_new_name_keeps_the_screen_and_the_place() {
++        let mut desk = two_screens();
++        put(&mut desk, "a", (2, 1), "B");
++        desk.rename(&on_desk("a"), &on_desk("b"));
++        assert!(desk.is_here("b", "B"));
++        assert_eq!(desk.layout(&["b"], "B", &GRID), [(2, 1)]);
++    }
++
++    #[test]
++    fn a_new_name_keeps_the_place_of_an_icon_that_nobody_has_moved() {
++        let mut desk = two_screens();
++        desk.layout(&["c", "d", "e"], "A", &GRID);
++        desk.rename(&on_desk("c"), &on_desk("z"));
++        // sorted by name, "z" comes last: nothing moves all the same
++        assert_eq!(desk.layout(&["d", "e", "z"], "A", &GRID), [(0, 1), (0, 2), (0, 0)]);
++    }
++
++    #[test]
++    fn a_name_changed_by_another_program_keeps_the_screen_and_the_place() {
++        let mut desk = two_screens();
++        put(&mut desk, "a", (2, 1), "B");
++        desk.layout(&["a"], "B", &GRID);
++        desk.renamed(&on_desk("a"), &on_desk("b"));
++        assert!(desk.is_here("b", "B"));
++        assert_eq!(desk.layout(&["b"], "B", &GRID), [(2, 1)]);
++        // told twice, by the operation and by the watcher: moved in between, it stays there
++        put(&mut desk, "b", (3, 0), "B");
++        desk.renamed(&on_desk("a"), &on_desk("b"));
++        assert_eq!(desk.layout(&["b"], "B", &GRID), [(3, 0)]);
++    }
++
++    #[test]
++    fn saving_through_a_second_file_is_not_a_new_name() {
++        let mut desk = Desk::default();
++        put(&mut desk, "doc", (2, 1), "A");
++        // the new text comes in a second file, which then takes the name of the first
++        desk.layout(&["doc", "lu1.tmp"], "A", &GRID);
++        desk.renamed(&on_desk("lu1.tmp"), &on_desk("doc"));
++        assert_eq!(desk.layout(&["doc"], "A", &GRID), [(2, 1)]);
++        // the old text goes aside, and the file is written again
++        let doc = on_desk("givre test 51d0");
++        put(&mut desk, "givre test 51d0", (3, 2), "A");
++        std::fs::create_dir_all(crate::desktop_dir()).unwrap();
++        std::fs::write(&doc, "").unwrap();
++        desk.renamed(&doc, &on_desk("givre test 51d0~"));
++        std::fs::remove_file(&doc).unwrap();
++        assert_eq!(desk.layout(&["givre test 51d0"], "A", &GRID), [(3, 2)]);
++    }
++
++    #[test]
++    fn sorting_tidies_one_screen() {
++        let mut desk = two_screens();
++        put(&mut desk, "a", (2, 1), "B");
++        put(&mut desk, "z", (2, 1), "A");
++        desk.tidy("A");
++        assert_eq!(desk.layout(&["z"], "A", &GRID), [(0, 0)]);
++        assert_eq!(desk.layout(&["a"], "B", &GRID), [(2, 1)]);
++    }
++}
+diff --git a/src/lib.rs b/src/lib.rs
+index 3de2f1f..33ca289 100644
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -15,6 +15,7 @@ use crate::location::Location;
+ 
+ pub mod app;
+ mod archive;
++mod bureau;
+ pub mod channel;
+ pub mod clipboard;
+ pub mod config;
+@@ -47,23 +48,35 @@ pub(crate) fn err_str<T: ToString>(err: T) -> String {
+     err.to_string()
+ }
+ 
+-//TODO: translate, add more levels?
++/// Givre: with the words of the person's language, so "10,5 Ko" in French instead of "10.5 KB".
+ pub fn format_size(size: u64) -> String {
+-    const KB: u64 = 1000;
+-    const MB: u64 = 1000 * KB;
+-    const GB: u64 = 1000 * MB;
+-    const TB: u64 = 1000 * GB;
+-
+-    if size >= TB {
+-        format!("{:.1} TB", size as f64 / TB as f64)
+-    } else if size >= GB {
+-        format!("{:.1} GB", size as f64 / GB as f64)
+-    } else if size >= MB {
+-        format!("{:.1} MB", size as f64 / MB as f64)
+-    } else if size >= KB {
+-        format!("{:.1} KB", size as f64 / KB as f64)
++    use i18n_embed::LanguageLoader;
++
++    let french = localize::LANGUAGE_LOADER.current_language().language == "fr";
++    let byte = if french { 'o' } else { 'B' };
++    let (mut value, mut level) = (size as f64, "");
++    for next in ["K", "M", "G", "T"] {
++        if value < 1000. {
++            break;
++        }
++        value /= 1000.;
++        level = next;
++    }
++    if level.is_empty() {
++        format!("{size} {byte}")
++    } else if french {
++        format!("{value:.1} {level}{byte}").replace('.', ",")
+     } else {
+-        format!("{size} B")
++        format!("{value:.1} {level}{byte}")
++    }
++}
++
++/// Givre: a desktop folder that is missing, or removed by mistake, must not make the desktop
++/// useless.
++fn ensure_desktop_dir() {
++    let path = desktop_dir();
++    if let Err(err) = fs::create_dir_all(&path) {
++        log::warn!("failed to create {}: {err}", path.display());
+     }
+ }
+ 
+@@ -121,6 +134,7 @@ pub fn desktop() -> Result<(), Box<dyn std::error::Error>> {
+         .init();
+ 
+     localize::localize();
++    ensure_desktop_dir();
+ 
+     let (config_handler, config) = Config::load();
+     let (state_handler, state) = State::load();
+diff --git a/src/location.rs b/src/location.rs
+index ea7c577..ee2b3d7 100644
+--- a/src/location.rs
++++ b/src/location.rs
+@@ -231,8 +231,7 @@ impl Location {
+                     SearchLocation::Recents => fl!("recents"),
+                 };
+ 
+-                //TODO: translate
+-                format!("Search \"{term}\": {name}")
++                fl!("search-title", term = term.as_str(), name = name)
+             }
+             Self::Trash => {
+                 fl!("trash")
+diff --git a/src/menu.rs b/src/menu.rs
+index 5e8a2e8..4824114 100644
+--- a/src/menu.rs
++++ b/src/menu.rs
+@@ -290,6 +290,10 @@ pub fn context_menu(
+                 //TODO: only show if cosmic-settings is found?
+                 if matches!(tab.mode, tab::Mode::Desktop) {
+                     children.push(menu::Item::Divider);
++                    children.push(menu_item(
++                        fl!("desktop-widgets"),
++                        Action::DesktopWidgets,
++                    ));
+                     children.push(menu_item(
+                         fl!("change-wallpaper"),
+                         Action::CosmicSettingsWallpaper,
+@@ -311,6 +315,9 @@ pub fn context_menu(
+                 children.push(sort_item(fl!("sort-by-size"), HeadingOptions::Size));
+                 if matches!(tab.location, Location::Desktop(..)) {
+                     children.push(menu::Item::Divider);
++                    if crate::bureau::desk().has_other_screens() {
++                        children.push(menu_item(fl!("desktop-gather"), Action::DesktopGather));
++                    }
+                     children.push(menu_item(
+                         fl!("desktop-view-options"),
+                         Action::DesktopViewOptions,
+diff --git a/src/operation/mod.rs b/src/operation/mod.rs
+index b5257d9..d6a204e 100644
+--- a/src/operation/mod.rs
++++ b/src/operation/mod.rs
+@@ -494,6 +494,19 @@ impl std::fmt::Display for OperationError {
+ }
+ 
+ impl Operation {
++    /// Givre: what will be made, as far as it can be known before.
++    pub fn new_paths(&self) -> Vec<PathBuf> {
++        match self {
++            Self::Copy { paths, to } | Self::Move { paths, to, .. } => paths
++                .iter()
++                .filter_map(|path| Some(to.join(path.file_name()?)))
++                .collect(),
++            Self::Compress { to, .. } | Self::Extract { to, .. } => vec![to.clone()],
++            Self::NewFile { path } | Self::NewFolder { path } => vec![path.clone()],
++            _ => Vec::new(),
++        }
++    }
++
+     pub fn pending_text(&self, ratio: f32, state: ControllerState) -> String {
+         let percent = (ratio * 100.0) as i32;
+         let progress = || match state {
+diff --git a/src/tab.rs b/src/tab.rs
+index b226b39..0f4432d 100644
+--- a/src/tab.rs
++++ b/src/tab.rs
+@@ -60,7 +60,7 @@ use crate::location::{EditLocation, Location, SearchLocation};
+ use crate::operation::{Controller, OperationError};
+ use crate::scan::scan_search;
+ use crate::trash::TrashItemSize;
+-use crate::{FxOrderMap, fl, format_size, menu, mime_app, mouse_area};
++use crate::{FxOrderMap, bureau, fl, format_size, menu, mime_app, mouse_area};
+ 
+ pub const DOUBLE_CLICK_DURATION: Duration = Duration::from_millis(500);
+ pub const HOVER_DURATION: Duration = Duration::from_millis(1600);
+@@ -339,6 +339,8 @@ pub enum Command {
+     ChangeLocation(String, Location, Option<Vec<PathBuf>>),
+     Delete(Vec<PathBuf>),
+     DropFiles(PathBuf, ClipboardPaste),
++    /// Givre: these icons have come from another screen
++    DesktopArrived(Vec<PathBuf>),
+     ClearRecents,
+     EmptyTrash,
+     #[cfg(feature = "desktop")]
+@@ -418,6 +420,8 @@ pub enum Message {
+     TabComplete(PathBuf, Vec<(String, PathBuf)>),
+     Thumbnail(PathBuf, ItemThumbnail),
+     ToggleSort(HeadingOptions),
++    /// Something dropped on the desktop, with the place of the pointer.
++    DesktopDrop(f32, f32, Location, ClipboardPaste),
+     Drop(Option<(Location, ClipboardPaste)>),
+     DndHover(Location),
+     DndEnter(Location),
+@@ -552,6 +556,8 @@ pub struct Tab {
+     pub(crate) parent_item_opt: Option<Box<Item>>,
+     pub(crate) items_opt: Option<Vec<Item>>,
+     pub dnd_hovered: Option<(Location, Instant)>,
++    /// Givre: where the picture of the selected icons starts in the view
++    drag_origin: Cell<Vector>,
+     pub(crate) scrollable_id: widget::Id,
+     select_focus: Option<usize>,
+     select_range: Option<(usize, usize)>,
+@@ -663,6 +669,7 @@ impl Tab {
+             select_range: None,
+             clicked: None,
+             dnd_hovered: None,
++            drag_origin: Cell::new(Vector::ZERO),
+             selected_clicked: false,
+             last_right_click: None,
+             search_context: None,
+@@ -687,11 +694,24 @@ impl Tab {
+     }
+ 
+     pub fn set_items(&mut self, mut items: Vec<Item>) {
+-        let highlighted = self
++        // Givre: each icon is on one screen. The others are left out here and not in the view, where
++        // "Select all" then "Delete" would still take them.
++        if let Location::Desktop(_, output, _) = &self.location {
++            let desk = bureau::desk();
++            items.retain(|item| desk.is_here(&item.name, output));
++        }
++        let mut highlighted = self
+             .items_opt
+             .as_ref()
+             .and_then(|items| items.iter().enumerate().find(|i| i.1.state.highlighted))
+             .map(|(i, _)| i);
++        // Givre: on the desktop the next icon does not slide under the pointer
++        if matches!(self.location, Location::Desktop(..)) {
++            let under = highlighted.and_then(|i| self.items_opt.as_ref()?.get(i)?.location_opt.clone());
++            highlighted = under.and_then(|under| {
++                items.iter().position(|item| item.location_opt.as_ref() == Some(&under))
++            });
++        }
+         let selected = self.selected_locations();
+         for item in &mut items {
+             item.state.selected = false;
+@@ -1518,7 +1538,9 @@ impl Tab {
+             }
+             Message::Drag(rect_opt) => {
+                 if let Some(rect) = rect_opt {
+-                    if self.mode.multiple() {
++                    // Givre: a drag that starts on an icon moves it, it must not select its
++                    // neighbours too
++                    if self.mode.multiple() && !self.selected_clicked {
+                         self.select_rect(rect, mod_ctrl, mod_shift);
+                     }
+                     if self.select_focus.take().is_some() {
+@@ -2435,10 +2457,26 @@ impl Tab {
+                         ));
+                     }
+ 
++                    if let Location::Desktop(_, output, _) = &self.location {
++                        // Sorting also tidies the desktop up
++                        bureau::desk().tidy(output);
++                    }
++
+                     self.sort_direction = heading_sort;
+                     self.sort_name = heading_option;
+                 }
+             }
++            Message::DesktopDrop(x, y, to, from) => {
++                // The dropped files take the cells under the pointer
++                let y = y + self.scroll_opt.map_or(0.0, |offset| offset.y);
++                if let Location::Desktop(_, output, _) = &self.location
++                    && bureau::desk().land(&from.paths, x, y, output)
++                {
++                    commands.push(Command::DesktopArrived(from.paths.clone()));
++                }
++                commands.extend(self.update(Message::Drop(Some((to, from))), modifiers));
++                return commands;
++            }
+             Message::Drop(Some((to, mut from))) => {
+                 self.dnd_hovered = None;
+                 match to {
+@@ -3456,9 +3494,33 @@ impl Tab {
+             let mut count = 0;
+             let mut col = 0;
+             let mut row = 0;
+-            let mut page_row = 0;
+             let mut hidden = 0;
+-            let mut grid_elements = Vec::new();
++            // Each row holds its elements with their column
++            let mut grid_elements: Vec<Vec<(usize, Element<Message>)>> = Vec::new();
++            // Givre: on the desktop, each icon has its own place
++            let mut desk_cells = None;
++            if let Location::Desktop(_, output, _) = &self.location {
++                let desk_grid = bureau::Grid {
++                    cols,
++                    rows,
++                    pitch: (
++                        (item_width + column_spacing as usize) as f32,
++                        (item_height + grid_spacing as usize) as f32,
++                    ),
++                    item: (item_width as f32, item_height as f32),
++                    origin: (space_xxs.into(), space_xxs.into()),
++                };
++                let names: Vec<&str> = items
++                    .iter()
++                    .filter(|(_, item)| show_hidden || !item.hidden)
++                    .map(|(_, item)| item.name.as_str())
++                    .collect();
++                desk_cells = Some(
++                    bureau::desk()
++                        .layout(&names, output, &desk_grid)
++                        .into_iter(),
++                );
++            }
+             for &(i, item) in &items {
+                 if !show_hidden && item.hidden {
+                     item.state.pos_opt.set(None);
+@@ -3466,6 +3528,9 @@ impl Tab {
+                     hidden += 1;
+                     continue;
+                 }
++                if let Some(cell) = desk_cells.as_mut().and_then(Iterator::next) {
++                    (col, row) = cell;
++                }
+                 item.state.pos_opt.set(Some((row, col)));
+                 let item_rect = Rectangle::new(
+                     Point::new(
+@@ -3553,31 +3618,23 @@ impl Tab {
+                         .on_middle_press(move |_| Message::MiddleClick(i))
+                         .on_enter(move || Message::HighlightActivate(i))
+                         .on_exit(move || Message::HighlightDeactivate(i));
+-                    grid_elements[row].push(Element::from(mouse_area));
++                    grid_elements[row].push((col, Element::from(mouse_area)));
+                 } else {
+                     // Add a spacer if the row is empty, so scroll works
+                     if grid_elements[row].is_empty() {
+-                        grid_elements[row].push(Element::from(
+-                            widget::column::with_capacity(0)
+-                                .width(Length::Fill)
+-                                .height(Length::Fixed(item_height as f32)),
++                        grid_elements[row].push((
++                            0,
++                            Element::from(
++                                widget::column::with_capacity(0)
++                                    .width(Length::Fill)
++                                    .height(Length::Fixed(item_height as f32)),
++                            ),
+                         ));
+                     }
+                 }
+ 
+                 count += 1;
+-                if matches!(self.mode, Mode::Desktop) {
+-                    row += 1;
+-                    if row >= page_row + rows {
+-                        row = 0;
+-                        col += 1;
+-                    }
+-                    if col >= cols {
+-                        col = 0;
+-                        page_row += rows;
+-                        row = page_row;
+-                    }
+-                } else {
++                if desk_cells.is_none() {
+                     col += 1;
+                     if col >= cols {
+                         col = 0;
+@@ -3586,10 +3643,31 @@ impl Tab {
+                 }
+             }
+ 
+-            for row_elements in grid_elements {
+-                for element in row_elements {
++            let on_desktop = desk_cells.is_some();
++            for mut row_elements in grid_elements {
++                row_elements.sort_by_key(|(col, _)| *col);
++                let mut next_col = 0;
++                for (col, element) in row_elements {
++                    if on_desktop {
++                        // Empty cells keep the columns in place
++                        for _ in next_col..col {
++                            grid = grid.push(
++                                widget::Space::new()
++                                    .width(Length::Fixed(item_width as f32))
++                                    .height(Length::Fixed(item_height as f32)),
++                            );
++                        }
++                        next_col = col + 1;
++                    }
+                     grid = grid.push(element);
+                 }
++                if on_desktop && next_col == 0 {
++                    grid = grid.push(
++                        widget::Space::new()
++                            .width(Length::Fixed(item_width as f32))
++                            .height(Length::Fixed(item_height as f32)),
++                    );
++                }
+                 grid = grid.insert_row();
+             }
+ 
+@@ -3631,6 +3709,16 @@ impl Tab {
+             }
+         }
+ 
++        // The picture of the drag is built row by row
++        dnd_items.sort_by_key(|(_, cell, _)| *cell);
++        self.drag_origin.set(if dnd_items.is_empty() {
++            Vector::ZERO
++        } else {
++            Vector::new(
++                (drag_w_i * (item_width + column_spacing as usize)) as f32,
++                (drag_n_i * (item_height + grid_spacing as usize)) as f32,
++            )
++        });
+         let drag_list = (!dnd_items.is_empty()).then(|| {
+             let mut dnd_grid = widget::grid()
+                 .column_spacing(column_spacing)
+@@ -3688,6 +3776,7 @@ impl Tab {
+                     } else {
+                         dnd_grid = dnd_grid.push(
+                             widget::container(space::vertical().height(item_width as f32))
++                                .width(Length::Fixed(item_width as f32))
+                                 .height(Length::Fixed(item_height as f32)),
+                         );
+                     }
+@@ -3701,7 +3790,7 @@ impl Tab {
+             .on_auto_scroll(Message::AutoScroll)
+             .on_drag(move |rect_opt| self.on_drag(rect_opt))
+             .on_drag_end(|_| Message::DragEnd)
+-            .show_drag_rect(self.mode.multiple())
++            .show_drag_rect(self.mode.multiple() && !self.selected_clicked)
+             .on_release(|_| Message::ClickRelease(None));
+ 
+         (drag_list, mouse_area.into(), true)
+@@ -3810,13 +3899,8 @@ impl Tab {
+                             children_opt,
+                         } => {
+                             if metadata.is_dir() {
+-                                //TODO: translate
+                                 if let Some(children) = children_opt {
+-                                    if *children == 1 {
+-                                        format!("{children} item")
+-                                    } else {
+-                                        format!("{children} items")
+-                                    }
++                                    fl!("item-count", items = (*children))
+                                 } else {
+                                     String::new()
+                                 }
+@@ -3826,22 +3910,12 @@ impl Tab {
+                         }
+                         ItemMetadata::Trash { size, .. } => match size {
+                             TrashItemSize::Entries(entries) => {
+-                                //TODO: translate
+-                                if *entries == 1 {
+-                                    format!("{entries} item")
+-                                } else {
+-                                    format!("{entries} items")
+-                                }
++                                fl!("item-count", items = (*entries))
+                             }
+                             TrashItemSize::Bytes(bytes) => format_size(*bytes),
+                         },
+                         ItemMetadata::SimpleDir { entries } => {
+-                            //TODO: translate
+-                            if *entries == 1 {
+-                                format!("{entries} item")
+-                            } else {
+-                                format!("{entries} items")
+-                            }
++                            fl!("item-count", items = (*entries))
+                         }
+                         ItemMetadata::SimpleFile { size } => format_size(*size),
+                         #[cfg(feature = "gvfs")]
+@@ -3854,9 +3928,7 @@ impl Tab {
+                             if *is_dir {
+                                 // Children are not counted on remote filesystems
+                                 match children_opt {
+-                                    //TODO: translate
+-                                    Some(1) => "1 item".to_string(),
+-                                    Some(child_count) => format!("{child_count} items"),
++                                    Some(child_count) => fl!("item-count", items = (*child_count)),
+                                     None => String::new(),
+                                 }
+                             } else {
+@@ -4103,7 +4175,7 @@ impl Tab {
+             .on_auto_scroll(Message::AutoScroll)
+             .on_drag(move |rect_opt| self.on_drag(rect_opt))
+             .on_drag_end(|_| Message::DragEnd)
+-            .show_drag_rect(self.mode.multiple())
++            .show_drag_rect(self.mode.multiple() && !self.selected_clicked)
+             .on_release(|_| Message::ClickRelease(None));
+ 
+         (drag_col, mouse_area.into(), true)
+@@ -4121,7 +4193,6 @@ impl Tab {
+         self.size_opt.set(Some(size));
+ 
+         let cosmic_theme::Spacing {
+-            space_xxxs,
+             space_xxs,
+             space_xs,
+             ..
+@@ -4153,28 +4224,39 @@ impl Tab {
+                     .collect::<Box<[PathBuf]>>()
+             })
+             .unwrap_or_default();
+-        let item_view =
++        let mut item_view =
+             DndSource::<Message, ClipboardCopy>::with_id(item_view, Id::new("tab-view"));
++        if let Some(window_id) = self.window_id {
++            // Givre: the drag starts from this window (its size of picture, its screen), and not from
++            // the first one that has a view of this name
++            item_view = item_view.window(window_id);
++        }
+ 
+         let view = self.config.view;
+         let item_view = match drag_list {
+             Some(drag_list) if self.selected_clicked => {
+                 let drag_list = RcElementWrapper::new(drag_list);
++                let origin = self.drag_origin.get();
++                let screen = match &self.location {
++                    Location::Desktop(_, output, _) => Some((output.clone(), files.clone())),
++                    _ => None,
++                };
+                 item_view
+                     .drag_content(move || {
+                         ClipboardCopy::new(crate::clipboard::ClipboardKind::Copy, &files)
+                     })
+-                    .drag_icon(move |_| {
++                    .drag_icon(move |pressed| {
++                        if let Some((output, files)) = &screen {
++                            bureau::desk().take(files, pressed.x, pressed.y, output);
++                        }
+                         let state: tree::State = Widget::<Message, _, _>::state(&drag_list);
+                         (
+                             Element::from(drag_list.clone()).map(|_m| ()),
+                             state,
+                             match view {
+-                                // offset by grid padding so that we grab the top left corner of the item in the drag grid.
+-                                View::Grid => Vector::new(
+-                                    f32::from(space_xxs).mul_add(-3.0, -f32::from(space_xxxs)),
+-                                    -4. * f32::from(space_xxxs),
+-                                ),
++                                // Givre: the picture starts exactly over the items, and follows the pointer
++                                // by the point where they were taken.
++                                View::Grid => origin - pressed,
+                                 View::List => Vector::ZERO,
+                             },
+                         )
+@@ -4324,6 +4406,22 @@ impl Tab {
+         })
+         .on_enter(move |_, _, _| Message::DndEnter(tab_location_2.clone()))
+         .on_leave(move || Message::DndLeave(tab_location_3.clone()));
++        let dnd_dest = if matches!(self.mode, Mode::Desktop) {
++            let tab_location = self.location.clone();
++            dnd_dest.on_finish(move |mime, data, action, x, y| {
++                match ClipboardPaste::try_from((data, mime)) {
++                    Ok(mut data) if action == DndAction::Copy || action == DndAction::Move => {
++                        if action == DndAction::Move {
++                            data.kind = ClipboardKind::Cut { is_dnd: true };
++                        }
++                        Message::DesktopDrop(x as f32, y as f32, tab_location.clone(), data)
++                    }
++                    _ => Message::Drop(None),
++                }
++            })
++        } else {
++            dnd_dest
++        };
+ 
+         dnd_dest.into()
+     }

@@ -1,0 +1,192 @@
+diff --git a/winit/src/clipboard.rs b/winit/src/clipboard.rs
+index 2c9e4a32..18c5aab3 100644
+--- a/winit/src/clipboard.rs
++++ b/winit/src/clipboard.rs
+@@ -103,6 +103,20 @@ impl Clipboard {
+         }
+     }
+ 
++    /// Givre: the surface that held the clipboard is gone. Another one takes over,
++    /// or copy, paste and drags would stop working until a new surface opens.
++    #[cfg(wayland_platform)]
++    pub(crate) fn hand_over(&mut self, window: Option<Arc<dyn Window>>) {
++        let sender = match &self.state {
++            State::Connected { sender, .. } => Some(sender.clone()),
++            State::Unavailable => None,
++        };
++        *self = window
++            .zip(sender)
++            .map(|(window, sender)| Clipboard::connect(window, sender))
++            .unwrap_or_else(Clipboard::unconnected);
++    }
++
+     pub(crate) fn proxy(&self) -> Option<winit::event_loop::EventLoopProxy> {
+         if let State::Connected {
+             sender: ControlSender { proxy, .. },
+diff --git a/winit/src/lib.rs b/winit/src/lib.rs
+index f08dad62..7222825a 100644
+--- a/winit/src/lib.rs
++++ b/winit/src/lib.rs
+@@ -1060,10 +1060,16 @@ async fn run_instance<P>(
+                     continue;
+                 }
+                 // XX must force update to corner radius before the surface is committed.
++                // Givre: `ResizeWindow` only knows the real windows. The surfaces of the
++                // desktop (layer shell, popups) would just be drawn twice for each size.
+                 #[cfg(wayland_platform)]
+                 if (window.surface_version != window.state.surface_version()
+                     || window.logical_size() != window.state.logical_size())
+                     && !crate::subsurface_widget::is_subsurface(window_id)
++                    && window
++                        .raw
++                        .cast_ref::<platform_specific::winit_window::SctkWinitWindow>()
++                        .is_none()
+                 {
+                     platform_specific_handler.send_wayland(
+                         platform_specific::Action::ResizeWindow(id),
+@@ -1253,6 +1259,21 @@ async fn run_instance<P>(
+ 
+                 window.draw_preedit();
+ 
++                // Givre: a new size may have come in with the messages handled above.
++                // Without this, the picture is larger than its buffer and the program stops.
++                if window.surface_version != window.state.surface_version() {
++                    let size = window.state.physical_size();
++                    if size.width == 0 || size.height == 0 {
++                        continue;
++                    }
++                    current_compositor.configure_surface(
++                        &mut window.surface,
++                        size.width,
++                        size.height,
++                    );
++                    window.surface_version = window.state.surface_version();
++                }
++
+                 let present_span = debug::present(id);
+                 match current_compositor.present(
+                     &mut window.renderer,
+diff --git a/winit/src/platform_specific/wayland/event_loop/mod.rs b/winit/src/platform_specific/wayland/event_loop/mod.rs
+index 01bd7514..77bf5387 100644
+--- a/winit/src/platform_specific/wayland/event_loop/mod.rs
++++ b/winit/src/platform_specific/wayland/event_loop/mod.rs
+@@ -538,6 +538,7 @@ impl SctkEventLoop {
+                         }
+                     }
+ 
++                    let mut redrawn = Vec::new();
+                     for s in
+                         state
+                             .state
+@@ -569,6 +570,7 @@ impl SctkEventLoop {
+                             continue;
+                         }
+                         wake_up = true;
++                        redrawn.push(id.clone());
+ 
+                         _ = s.frame(&state.state.queue_handle, s.clone());
+                         _ = state.state.frame_status.remove(&id);
+@@ -582,6 +584,12 @@ impl SctkEventLoop {
+                         );
+                     }
+ 
++                    for s in state.state.layer_surfaces.iter_mut() {
++                        if redrawn.contains(&s.surface.wl_surface().id()) {
++                            s.last_redraw = Some(std::time::Instant::now());
++                        }
++                    }
++
+                     if wake_up {
+                         state.state.proxy.wake_up();
+                     }
+diff --git a/winit/src/platform_specific/wayland/event_loop/state.rs b/winit/src/platform_specific/wayland/event_loop/state.rs
+index 7b1f65c0..3c81bad5 100644
+--- a/winit/src/platform_specific/wayland/event_loop/state.rs
++++ b/winit/src/platform_specific/wayland/event_loop/state.rs
+@@ -199,6 +199,7 @@ pub struct SctkLayerSurface {
+     pub(crate) margin: IcedMargin,
+     pub(crate) exclusive_zone: i32,
+     pub(crate) last_configure: Option<LayerSurfaceConfigure>,
++    pub(crate) last_redraw: Option<std::time::Instant>,
+     pub(crate) _pending_requests:
+         Vec<platform_specific::wayland::layer_surface::Action>,
+     pub(crate) wp_fractional_scale: Option<WpFractionalScaleV1>,
+@@ -1108,6 +1109,7 @@ impl SctkState {
+             margin,
+             exclusive_zone,
+             last_configure: None,
++            last_redraw: None,
+             _pending_requests: Vec::new(),
+             wp_fractional_scale,
+             common: common.clone(),
+diff --git a/winit/src/platform_specific/wayland/handlers/shell/layer.rs b/winit/src/platform_specific/wayland/handlers/shell/layer.rs
+index 5e6bad57..24aa7806 100644
+--- a/winit/src/platform_specific/wayland/handlers/shell/layer.rs
++++ b/winit/src/platform_specific/wayland/handlers/shell/layer.rs
+@@ -59,6 +59,12 @@ impl LayerShellHandler for SctkState {
+                 None => return,
+             };
+         let first = layer.last_configure.is_none();
++        // Givre: the dock changes the free zone at each step of its animation. A new size
++        // waits for the frame callback like any other redraw: one picture per frame, with the
++        // latest size. Without a recent picture there may be no callback to wait for.
++        let recent = layer.last_redraw.is_some_and(|t| {
++            t.elapsed() < std::time::Duration::from_millis(100)
++        });
+         let common = layer.common.lock().unwrap();
+         let requested_size = common.requested_size;
+         drop(common);
+@@ -80,7 +86,9 @@ impl LayerShellHandler for SctkState {
+             LogicalSize::new(configure.new_size.0, configure.new_size.1);
+         drop(common);
+         let wl_surface = layer.surface.wl_surface().clone();
+-        receive_frame(&mut self.frame_status, &wl_surface);
++        if first || !recent {
++            receive_frame(&mut self.frame_status, &wl_surface);
++        }
+         self.request_redraw(&wl_surface);
+ 
+         self.sctk_events.push(SctkEvent::LayerSurfaceEvent {
+diff --git a/winit/src/platform_specific/wayland/sctk_event.rs b/winit/src/platform_specific/wayland/sctk_event.rs
+index 067726f8..8e0f6178 100755
+--- a/winit/src/platform_specific/wayland/sctk_event.rs
++++ b/winit/src/platform_specific/wayland/sctk_event.rs
+@@ -737,7 +737,11 @@ impl SctkEvent {
+                                 .window_id()
+                                 .is_some_and(|id| w.raw.id() == id)
+                             {
+-                                *clipboard = Clipboard::unconnected();
++                                clipboard.hand_over(
++                                    window_manager
++                                        .first()
++                                        .map(|w| w.raw.clone()),
++                                );
+                             }
+                         }
+                         events.push((
+@@ -955,7 +959,11 @@ impl SctkEvent {
+                                         .window_id()
+                                         .is_some_and(|id| w.raw.id() == id)
+                                     {
+-                                        *clipboard = Clipboard::unconnected();
++                                        clipboard.hand_over(
++                                            window_manager
++                                                .first()
++                                                .map(|w| w.raw.clone()),
++                                        );
+                                     }
+                                 }
+                                 _ = user_interfaces.remove(&id.inner());
+@@ -1704,7 +1712,11 @@ impl SctkEvent {
+                                 .window_id()
+                                 .is_some_and(|id| w.raw.id() == id)
+                             {
+-                                *clipboard = Clipboard::unconnected();
++                                clipboard.hand_over(
++                                    window_manager
++                                        .first()
++                                        .map(|w| w.raw.clone()),
++                                );
+                             }
+                         }
+                         events.push((

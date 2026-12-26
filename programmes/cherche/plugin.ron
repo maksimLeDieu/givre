@@ -1,0 +1,8 @@
+(
+    name: "Givre",
+    description: "Fichiers, réglages, actions et jeux",
+    query: (persistent: true),
+    bin: (path: "/usr/bin/givre-cherche"),
+    icon: Name("system-search-symbolic"),
+    long_lived: true,
+)

@@ -1,0 +1,1277 @@
+diff --git a/Cargo.lock b/Cargo.lock
+index 1011eaf..18f960f 100644
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -1245,6 +1245,7 @@ dependencies = [
+  "jiff 0.2.46",
+  "libcosmic",
+  "rust-embed",
++ "rustix 1.1.6",
+  "timedate1-zbus",
+  "tokio",
+  "tracing",
+@@ -2603,6 +2604,18 @@ dependencies = [
+  "weezl",
+ ]
+ 
++[[package]]
++name = "givre-applets"
++version = "1.12.0"
++dependencies = [
++ "cosmic-applet-audio",
++ "cosmic-applet-notifications",
++ "cosmic-applet-time",
++ "libcosmic",
++ "tracing-log",
++ "tracing-subscriber",
++]
++
+ [[package]]
+ name = "gl_generator"
+ version = "0.14.0"
+diff --git a/Cargo.toml b/Cargo.toml
+index a34953d..d5ec9bf 100644
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -20,6 +20,7 @@ members = [
+     "cosmic-applet-input-sources",
+     "cosmic-applet-a11y",
+     "cosmic-applets-config",
++    "givre-applets",
+ ]
+ 
+ resolver = "3"
+diff --git a/cosmic-applet-audio/i18n/fr/cosmic_applet_audio.ftl b/cosmic-applet-audio/i18n/fr/cosmic_applet_audio.ftl
+index 5198c4f..540b108 100644
+--- a/cosmic-applet-audio/i18n/fr/cosmic_applet_audio.ftl
++++ b/cosmic-applet-audio/i18n/fr/cosmic_applet_audio.ftl
+@@ -1,7 +1,7 @@
+ output = Sortie
+-input = Entrée
+-show-media-controls = Afficher les contrôles média sur le panneau
+-sound-settings = Paramètres audio...
+-disconnected = PulseAudio est déconnecté
+-no-device = Aucun périphérique sélectionné
+-unknown-artist = Inconnu(e)
++input = Micro
++show-media-controls = Commandes de lecture dans la barre
++sound-settings = Paramètres du son…
++disconnected = Le son ne répond pas
++no-device = Aucun appareil
++unknown-artist = Artiste inconnu
+diff --git a/cosmic-applet-audio/src/lib.rs b/cosmic-applet-audio/src/lib.rs
+index 4d40a88..53ad5cf 100644
+--- a/cosmic-applet-audio/src/lib.rs
++++ b/cosmic-applet-audio/src/lib.rs
+@@ -19,6 +19,7 @@ use cosmic::{
+     cctk::sctk::reexports::calloop,
+     cosmic_config::CosmicConfigEntry,
+     cosmic_theme::Spacing,
++    iced::advanced::text::{Ellipsize, EllipsizeHeightLimit},
+     iced::{
+         self, Alignment, Length, Rectangle, Subscription,
+         futures::StreamExt,
+@@ -37,8 +38,9 @@ use futures::SinkExt;
+ use mpris_subscription::{MprisRequest, MprisUpdate};
+ use mpris2_zbus::player::PlaybackStatus;
+ use std::{
++    collections::BTreeMap,
+     sync::{
+-        Arc,
++        Arc, Mutex,
+         atomic::{self, AtomicU32},
+     },
+     time::{Duration, Instant},
+@@ -72,6 +74,8 @@ pub struct Audio {
+     applied_sink_volume: Arc<AtomicU32>,
+     /// Used to deboune source volume updates.
+     applied_source_volume: Arc<AtomicU32>,
++    /// Givre: volumes of the streams of the programs that are still to be sent.
++    stream_volumes: Arc<Mutex<BTreeMap<u32, u32>>>,
+     /// Max slider volume for the sink device, as determined by the amplification property.
+     max_sink_volume: u32,
+     /// Max slider volume for the source device, as determined by the amplification property.
+@@ -109,6 +113,64 @@ impl Audio {
+         }
+     }
+ 
++    /// Givre: sends the volumes of the programs, at most every 60 ms while a slider moves
++    fn send_stream_volumes(&mut self) -> app::Task<Message> {
++        if self.stream_volumes.lock().unwrap().is_empty() {
++            return Task::none();
++        }
++        let Some(mut client) = self.audio_client.take() else {
++            return Task::none();
++        };
++        let volumes = Arc::clone(&self.stream_volumes);
++        cosmic::Task::future(async move {
++            tokio::time::sleep(Duration::from_millis(60)).await;
++            let volumes = std::mem::take(&mut *volumes.lock().unwrap());
++            for (stream, volume) in volumes {
++                _ = client.conn.set_node_volume(stream, volume).await;
++            }
++            Message::ReattachClient(Arc::new(client)).into()
++        })
++    }
++
++    /// Givre: a line for each program that plays now: icon, name, slider, mute
++    fn program_lines(&self) -> Vec<Element<'_, Message>> {
++        let line = |program: &model::Program| {
++            let stream = program.streams[0];
++            let any_icon = ["audio-x-generic", "multimedia-volume-control"];
++            row![
++                container(
++                    icon::from_name(program.icon.clone())
++                        .fallback(Some(icon::IconFallback::Names(
++                            any_icon.into_iter().map(Into::into).collect()
++                        )))
++                        .size(24)
++                )
++                .center_x(Length::Fixed(40.)),
++                text::body(program.name.clone())
++                    .ellipsize(Ellipsize::End(EllipsizeHeightLimit::Lines(1)))
++                    .width(Length::Fixed(84.)),
++                slider(0..=100, program.volume.min(100), move |volume| {
++                    Message::SetProgramVolume(stream, volume)
++                })
++                .width(Length::Fill),
++                button::icon(
++                    icon::from_name(if program.mute || program.volume == 0 {
++                        "audio-volume-muted-symbolic"
++                    } else {
++                        "audio-volume-high-symbolic"
++                    })
++                    .size(16)
++                    .symbolic(true)
++                )
++                .on_press(Message::ToggleProgramMute(stream)),
++            ]
++            .spacing(8)
++            .align_y(Alignment::Center)
++        };
++        let programs = self.model.programs.iter();
++        programs.map(|p| padded_control(line(p)).into()).collect()
++    }
++
+     fn input_icon_name(&self) -> &'static str {
+         let volume = self.model.active_source.volume;
+         let mute = self.model.active_source.mute;
+@@ -148,6 +210,8 @@ pub enum Message {
+     Rectangle(RectangleUpdate<u32>),
+     SetDefaultSink(usize),
+     SetDefaultSource(usize),
++    /// The number is the one of a stream of the program
++    SetProgramVolume(u32, u32),
+     SetSinkVolume(u32),
+     SetSinkVolumeScroll(u32),
+     SetSourceVolume(u32),
+@@ -155,6 +219,7 @@ pub enum Message {
+     Surface(surface::Action<Message>),
+     ToggleMediaControlsInTopPanel(bool),
+     TogglePopup,
++    ToggleProgramMute(u32),
+     ToggleSinkMute,
+     ToggleSourceMute,
+     Token(TokenUpdate),
+@@ -292,6 +357,7 @@ impl cosmic::Application for Audio {
+                 model: model::Model::default(),
+                 applied_sink_volume: Arc::default(),
+                 applied_source_volume: Arc::default(),
++                stream_volumes: Arc::default(),
+                 audio_client: None,
+                 config: AudioAppletConfig::default(),
+                 is_open: IsOpen::default(),
+@@ -330,6 +396,7 @@ impl cosmic::Application for Audio {
+             Message::ReattachClient(client) => {
+                 if let Some(client) = Arc::into_inner(client) {
+                     self.audio_client = Some(client);
++                    return self.send_stream_volumes();
+                 }
+             }
+             Message::Ignore => {}
+@@ -344,6 +411,12 @@ impl cosmic::Application for Audio {
+                         |app: &mut Self| {
+                             let new_id = window::Id::unique();
+                             app.popup.replace(new_id);
++                            // Givre: headset or speakers in one click
++                            app.is_open = if app.model.sinks.sorted_display.len() > 1 {
++                                IsOpen::Output
++                            } else {
++                                IsOpen::None
++                            };
+ 
+                             (app.max_sink_volume, app.sink_breakpoints) = if amplification_sink() {
+                                 (150, &[100][..])
+@@ -436,6 +509,31 @@ impl cosmic::Application for Audio {
+                 }
+             }
+ 
++            Message::SetProgramVolume(stream, volume) => {
++                if self.model.program(stream).is_some_and(|p| p.mute) {
++                    let _ = self.update(Message::ToggleProgramMute(stream));
++                }
++                if let Some(program) = self.model.program(stream) {
++                    program.volume = volume;
++                    let mut wait = self.stream_volumes.lock().unwrap();
++                    wait.extend(program.streams.iter().map(|&stream| (stream, volume)));
++                }
++                return self.send_stream_volumes();
++            }
++
++            Message::ToggleProgramMute(stream) => {
++                if let Some(program) = self.model.program(stream)
++                    && let Some(client) = self.audio_client.as_mut()
++                {
++                    program.mute = !program.mute;
++                    futures::executor::block_on(async {
++                        for &stream in &program.streams {
++                            _ = client.conn.set_node_mute(stream, program.mute).await;
++                        }
++                    });
++                }
++            }
++
+             Message::SetSinkVolume(volume) => {
+                 self.model.active_sink.mute = false;
+                 self.applied_sink_volume
+@@ -800,6 +898,7 @@ impl cosmic::Application for Audio {
+                     .spacing(12)
+                     .align_y(Alignment::Center)
+                 ),
++                widget::column(self.program_lines()),
+                 padded_control(
+                     row![
+                         button::icon(
+@@ -828,6 +927,8 @@ impl cosmic::Application for Audio {
+                         None => fl!("no-device"),
+                     },
+                     &self.model.sinks.sorted_display,
++                    self.model.sinks.active(),
++                    device_icon,
+                     Message::OutputToggle,
+                     Message::SetDefaultSink,
+                 ),
+@@ -839,6 +940,8 @@ impl cosmic::Application for Audio {
+                         None => fl!("no-device"),
+                     },
+                     &self.model.sources.sorted_display,
++                    self.model.sources.active(),
++                    |_| "audio-input-microphone-symbolic",
+                     Message::InputToggle,
+                     Message::SetDefaultSource,
+                 )
+@@ -963,6 +1066,8 @@ fn revealer<'a>(
+     title: String,
+     selected: String,
+     devices: &'a [Arc<str>],
++    active: Option<usize>,
++    icon_of: fn(&str) -> &'static str,
+     toggle: Message,
+     mut change: impl FnMut(usize) -> Message + 'static,
+ ) -> widget::Column<'a, Message, crate::Theme, Renderer> {
+@@ -970,12 +1075,26 @@ fn revealer<'a>(
+         devices.iter().enumerate().fold(
+             column![revealer_head(open, title, selected, toggle)].width(Length::Fill),
+             move |col, (id, name)| {
++                // Givre: a drawing for each kind of device, and a mark on the one in use
++                let mark = (active == Some(id)).then(|| icon::from_name("object-select-symbolic"));
++                let (name, detail) = name.split_once(" - ").unwrap_or((name.as_ref(), ""));
++                let one = Ellipsize::End(EllipsizeHeightLimit::Lines(1));
+                 col.push(
+-                    text::body(name.as_ref())
+-                        .apply(menu_button)
+-                        .on_press(change(id))
+-                        .width(Length::Fill)
+-                        .padding([8, 48]),
++                    row![
++                        icon::from_name(icon_of(name)).size(16).symbolic(true),
++                        column![text::body(name).ellipsize(one)]
++                            .push_maybe(
++                                (!detail.is_empty()).then(|| text::caption(detail).ellipsize(one))
++                            )
++                            .width(Length::Fill),
++                    ]
++                    .push_maybe(mark.map(|mark| mark.size(16).symbolic(true)))
++                    .spacing(12)
++                    .align_y(Alignment::Center)
++                    .apply(menu_button)
++                    .on_press(change(id))
++                    .width(Length::Fill)
++                    .padding([8, 24]),
+                 )
+             },
+         )
+@@ -984,6 +1103,19 @@ fn revealer<'a>(
+     }
+ }
+ 
++/// Givre: PipeWire gives the names in the language of the person
++fn device_icon(name: &str) -> &'static str {
++    let name = name.to_lowercase();
++    let has = |words: &[&str]| words.iter().any(|word| name.contains(word));
++    if has(&["casque", "écouteur", "headphone", "headset"]) {
++        "audio-headphones-symbolic"
++    } else if has(&["hdmi", "displayport", "dp"]) {
++        "video-display-symbolic"
++    } else {
++        "audio-speakers-symbolic"
++    }
++}
++
+ fn revealer_head(
+     _open: bool,
+     title: String,
+diff --git a/cosmic-applet-audio/src/model.rs b/cosmic-applet-audio/src/model.rs
+index 5aff7ba..de8e455 100644
+--- a/cosmic-applet-audio/src/model.rs
++++ b/cosmic-applet-audio/src/model.rs
+@@ -3,7 +3,7 @@
+ 
+ use std::sync::Arc;
+ 
+-use cosmic_settings_audio_client::{self as audio_client, Availability, RouteInfo};
++use cosmic_settings_audio_client::{self as audio_client, Availability, PlaybackInfo, RouteInfo};
+ use intmap::IntMap;
+ 
+ pub type DeviceId = u32;
+@@ -19,6 +19,44 @@ pub struct Model {
+     pub active_source: ActiveNode,
+     pub default_sink: Option<NodeId>,
+     pub default_source: Option<NodeId>,
++    /// Givre: the programs that play now, in the order they came
++    pub programs: Vec<Program>,
++    /// Givre: volume and mute of the nodes that are neither a sink nor a source
++    others: IntMap<NodeId, (u32, bool)>,
++}
++
++/// Givre: a program that plays, with all its streams (a browser has one for each page)
++#[derive(Debug, Clone, PartialEq)]
++pub struct Program {
++    pub name: String,
++    pub icon: String,
++    pub streams: Vec<NodeId>,
++    pub volume: u32,
++    pub mute: bool,
++}
++
++/// Givre: the name of a program as the person knows it
++fn program_name(info: &PlaybackInfo) -> String {
++    let first = [&info.application_name, &info.media_name]
++        .into_iter()
++        .flatten()
++        .find(|name| !name.trim().is_empty())
++        .unwrap_or(&info.node_name)
++        .trim();
++    // the voice of Discord has the name of its sound library
++    if first.starts_with("WEBRTC VoiceEngine") {
++        return "Discord".into();
++    }
++    // a Windows game has the name of its file: "FortniteClient-Win64-Shipping.exe"
++    let Some(stem) = first
++        .strip_suffix(".exe")
++        .or_else(|| first.strip_suffix(".EXE"))
++    else {
++        return first.to_owned();
++    };
++    let stem = stem.split("-Win").next().unwrap_or(stem);
++    let stem = stem.strip_suffix("Client").unwrap_or(stem);
++    if stem.is_empty() { first } else { stem }.to_owned()
+ }
+ 
+ #[derive(Debug, Default)]
+@@ -93,6 +131,9 @@ pub struct ActiveNode {
+ impl Model {
+     pub fn update(&mut self, event: audio_client::Event) {
+         tracing::debug!(?event, "update");
++        if self.update_programs(&event) {
++            return;
++        }
+         match event {
+             audio_client::Event::NodeMute(node_id, mute) => {
+                 if let Some(pos) = self.sinks.id.iter().position(|id| node_id == *id) {
+@@ -323,6 +364,77 @@ impl Model {
+         }
+     }
+ 
++    /// Givre: true when the event is only about a program that plays
++    fn update_programs(&mut self, event: &audio_client::Event) -> bool {
++        let device = |id: &u32| self.sinks.id.contains(id) || self.sources.id.contains(id);
++        match event {
++            audio_client::Event::Playback(id, info) => {
++                let name = program_name(info);
++                if self
++                    .programs
++                    .iter()
++                    .any(|p| p.name == name && p.streams.contains(id))
++                {
++                    return true;
++                }
++                self.forget_stream(*id);
++                let (volume, mute) = self.others.get(*id).copied().unwrap_or((100, false));
++                if let Some(program) = self.programs.iter_mut().find(|p| p.name == name) {
++                    program.streams.push(*id);
++                } else {
++                    let icon = [&info.icon_name, &info.application_id]
++                        .into_iter()
++                        .flatten()
++                        .find(|icon| !icon.is_empty())
++                        .cloned()
++                        .unwrap_or_else(|| name.to_lowercase().replace(' ', "-"));
++                    self.programs.push(Program {
++                        name,
++                        icon,
++                        streams: vec![*id],
++                        volume,
++                        mute,
++                    });
++                }
++                true
++            }
++            audio_client::Event::NodeVolume(id, volume, _) if !device(id) => {
++                self.others.entry(*id).or_insert((100, false)).0 = *volume;
++                if let Some(program) = self.program(*id) {
++                    program.volume = *volume;
++                }
++                true
++            }
++            audio_client::Event::NodeMute(id, mute) if !device(id) => {
++                self.others.entry(*id).or_insert((100, false)).1 = *mute;
++                if let Some(program) = self.program(*id) {
++                    program.mute = *mute;
++                }
++                true
++            }
++            audio_client::Event::RemoveNode(id) => {
++                self.others.remove(*id);
++                self.forget_stream(*id)
++            }
++            _ => false,
++        }
++    }
++
++    pub fn program(&mut self, stream: NodeId) -> Option<&mut Program> {
++        self.programs
++            .iter_mut()
++            .find(|p| p.streams.contains(&stream))
++    }
++
++    fn forget_stream(&mut self, id: NodeId) -> bool {
++        let Some(program) = self.program(id) else {
++            return false;
++        };
++        program.streams.retain(|&stream| stream != id);
++        self.programs.retain(|p| !p.streams.is_empty());
++        true
++    }
++
+     fn update_device_names(&mut self, device_id: DeviceId, route: &RouteInfo) {
+         if matches!(route.availability, Availability::No) {
+             return;
+@@ -393,3 +505,49 @@ fn node_name(route: &str, node: &str) -> Arc<str> {
+     }
+     .into()
+ }
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    fn stream(name: &str) -> PlaybackInfo {
++        PlaybackInfo {
++            application_id: None,
++            application_name: Some(name.into()),
++            icon_name: None,
++            media_name: Some("playStream".into()),
++            node_name: "node".into(),
++        }
++    }
++
++    #[test]
++    fn names_that_a_person_knows() {
++        assert_eq!(
++            program_name(&stream("FortniteClient-Win64-Shipping.exe")),
++            "Fortnite"
++        );
++        assert_eq!(program_name(&stream("WEBRTC VoiceEngine")), "Discord");
++        assert_eq!(program_name(&stream("Minecraft")), "Minecraft");
++        assert_eq!(program_name(&stream("")), "playStream");
++    }
++
++    #[test]
++    fn one_line_for_each_program() {
++        use audio_client::Event;
++        let mut model = Model::default();
++        model.update(Event::NodeVolume(7, 40, None));
++        model.update(Event::Playback(7, stream("Firefox")));
++        model.update(Event::Playback(8, stream("Firefox")));
++        model.update(Event::Playback(9, stream("Discord")));
++        model.update(Event::NodeMute(9, true));
++        assert_eq!(model.programs.len(), 2);
++        assert_eq!(
++            (model.programs[0].volume, model.programs[1].mute),
++            (40, true)
++        );
++        model.update(Event::RemoveNode(7));
++        assert_eq!(model.programs[0].streams, [8]);
++        model.update(Event::RemoveNode(8));
++        assert_eq!(model.programs[0].name, "Discord");
++    }
++}
+diff --git a/cosmic-applet-notifications/i18n/en/cosmic_applet_notifications.ftl b/cosmic-applet-notifications/i18n/en/cosmic_applet_notifications.ftl
+index 72b1a87..4051b1d 100644
+--- a/cosmic-applet-notifications/i18n/en/cosmic_applet_notifications.ftl
++++ b/cosmic-applet-notifications/i18n/en/cosmic_applet_notifications.ftl
+@@ -8,6 +8,10 @@ minutes-ago = { $duration ->
+     [one] 1 minute ago
+     *[other] { $duration } minutes ago
+ }
++days-ago = { $duration ->
++    [one] 1 day ago
++    *[other] { $duration } days ago
++}
+ show-less = Show less
+ show-more = Show {$more} more
+ clear-group = Clear group
+@@ -15,3 +19,4 @@ clear-all = Clear all notifications
+ do-not-disturb = Do Not Disturb
+ notification-settings = Notification settings...
+ no-notifications = No notifications
++notifications = Notifications
+diff --git a/cosmic-applet-notifications/i18n/fr/cosmic_applet_notifications.ftl b/cosmic-applet-notifications/i18n/fr/cosmic_applet_notifications.ftl
+index 9e5b0e1..3b07d95 100644
+--- a/cosmic-applet-notifications/i18n/fr/cosmic_applet_notifications.ftl
++++ b/cosmic-applet-notifications/i18n/fr/cosmic_applet_notifications.ftl
+@@ -1,19 +1,23 @@
+-hours-ago =
++hours-ago = il y a { $duration } h
++minutes-ago =
+     { $duration ->
+-        [0] À l'instant
+-        [one] Il y a 1 heure
+-       *[other] Il y a { $duration } heures
++        [0] à l'instant
++       *[other] il y a { $duration } min
+     }
+-minutes-ago =
++days-ago =
+     { $duration ->
+-        [0] À l'instant
+-        [one] Il y a 1 minute
+-       *[other] Il y a { $duration } minutes
++        [one] hier
++       *[other] il y a { $duration } jours
++    }
++show-less = Réduire
++show-more =
++    { $more ->
++        [one] Voir l'autre
++       *[other] Voir les { $more } autres
+     }
+-show-less = Afficher moins
+-show-more = Afficher { $more } de plus
+ clear-group = Effacer le groupe
+-clear-all = Effacer toutes les notifications
++clear-all = Tout effacer
+ do-not-disturb = Ne pas déranger
+-notification-settings = Paramètres des notifications...
+-no-notifications = Aucune notification
++notification-settings = Paramètres des notifications…
++no-notifications = Rien de nouveau pour le moment.
++notifications = Notifications
+diff --git a/cosmic-applet-notifications/src/lib.rs b/cosmic-applet-notifications/src/lib.rs
+index a8328a1..e3f5b5d 100644
+--- a/cosmic-applet-notifications/src/lib.rs
++++ b/cosmic-applet-notifications/src/lib.rs
+@@ -13,7 +13,7 @@ use cosmic::{
+     cosmic_config::{Config, CosmicConfigEntry},
+     cosmic_theme::Spacing,
+     iced::{
+-        Alignment, Length, Subscription,
++        Alignment, Background, Border, Length, Padding, Subscription,
+         advanced::text::{Ellipsize, EllipsizeHeightLimit},
+         platform_specific::shell::wayland::commands::popup::{destroy_popup, get_popup},
+         widget::{self, column, rich_text, row},
+@@ -27,7 +27,12 @@ use cosmic::iced::futures::executor::block_on;
+ 
+ use cosmic_notifications_config::NotificationsConfig;
+ use cosmic_notifications_util::{ActionId, Image, Notification, markup};
+-use std::{borrow::Cow, collections::HashMap, path::PathBuf, sync::LazyLock};
++use std::{
++    borrow::Cow,
++    collections::{HashMap, HashSet},
++    path::PathBuf,
++    sync::LazyLock,
++};
+ use subscriptions::notifications::{self, NotificationsAppletProxy};
+ use tokio::sync::mpsc::Sender;
+ use tracing::info;
+@@ -49,13 +54,29 @@ struct Notifications {
+     token_tx: Option<calloop::channel::Sender<TokenRequest>>,
+     proxy: NotificationsAppletProxy<'static>,
+     notifications_tx: Option<Sender<notifications::Input>>,
++    /// Givre: arrived since the last time the list was open
++    unread: HashSet<u32>,
+ }
+ 
+ impl Notifications {
++    /// Givre: the answer of the person goes to the application, also when the card has left the screen
++    fn invoke(&self, id: u32, action: String) {
++        if let Some(tx) = self.notifications_tx.clone() {
++            tokio::spawn(async move {
++                if let Err(err) = tx.send(notifications::Input::Activated(id, action)).await {
++                    tracing::error!("{:?}", err);
++                }
++            });
++        }
++    }
++
+     fn update_icon(&mut self) {
++        let cards = &self.cards;
++        self.unread
++            .retain(|id| cards.iter().any(|c| c.1.iter().any(|n| n.id == *id)));
+         self.icon_name = if self.config.do_not_disturb {
+             "cosmic-applet-notification-disabled-symbolic"
+-        } else if self.cards.is_empty() {
++        } else if self.unread.is_empty() {
+             "cosmic-applet-notification-symbolic"
+         } else {
+             "cosmic-applet-notification-new-symbolic"
+@@ -74,6 +95,7 @@ enum Message {
+     DbusEvent(subscriptions::dbus::Output),
+     Dismissed(u32),
+     ActivateNotification(u32),
++    Choice(u32, ActionId),
+     ClearAll(Option<String>),
+     CardsToggled(String, bool),
+     Token(TokenUpdate),
+@@ -117,6 +139,7 @@ impl cosmic::Application for Notifications {
+             proxy: block_on(crate::subscriptions::notifications::get_proxy())
+                 .expect("Failed to get proxy"),
+             notifications_tx: None,
++            unread: HashSet::new(),
+         };
+         _self.update_icon();
+         (_self, Task::none())
+@@ -157,6 +180,8 @@ impl cosmic::Application for Notifications {
+                 if let Some(p) = self.popup.take() {
+                     return destroy_popup(p);
+                 } else {
++                    self.unread.clear();
++                    self.update_icon();
+                     return cosmic::surface::surface_task(cosmic::surface::action::app_popup(
+                         |_| Default::default(),
+                         |app: &mut Self| {
+@@ -186,11 +211,18 @@ impl cosmic::Application for Notifications {
+             }
+             Message::NotificationEvent(event) => match event {
+                 notifications::Output::Notification(n) => {
+-                    if let Some(c) = self
++                    if self.popup.is_none() {
++                        self.unread.insert(n.id);
++                    }
++                    if let Some(pos) = self
+                         .cards
+-                        .iter_mut()
+-                        .find(|c| c.1.iter().any(|notif| n.app_name == notif.app_name))
++                        .iter()
++                        .position(|c| c.1.iter().any(|notif| n.app_name == notif.app_name))
+                     {
++                        // Givre: the application with the latest one comes first
++                        let c = self.cards.remove(pos);
++                        self.cards.push(c);
++                        let c = self.cards.last_mut().unwrap();
+                         if let Some(notif) = c.1.iter_mut().find(|notif| n.id == notif.id) {
+                             *notif = n;
+                         } else {
+@@ -327,7 +359,6 @@ impl cosmic::Application for Notifications {
+                 }
+             },
+             Message::ActivateNotification(id) => {
+-                tracing::error!("Received notification action Message");
+                 let Some(notification) = self
+                     .cards
+                     .iter()
+@@ -335,8 +366,6 @@ impl cosmic::Application for Notifications {
+                 else {
+                     return cosmic::task::message(Message::Dismissed(id));
+                 };
+-                tracing::error!("Found notification for id");
+-
+                 let maybe_action = if notification
+                     .actions
+                     .iter()
+@@ -350,22 +379,9 @@ impl cosmic::Application for Notifications {
+                 let Some(action) = maybe_action else {
+                     return cosmic::task::message(Message::Dismissed(id));
+                 };
+-                tracing::error!("Found default action for notification");
+-
+-                if let Some(tx) = &self.notifications_tx {
+-                    tracing::error!("Sending notification action");
+-
+-                    let tx = tx.clone();
+-                    tokio::spawn(async move {
+-                        if let Err(err) = tx.send(notifications::Input::Activated(id, action)).await
+-                        {
+-                            tracing::error!("{:?}", err);
+-                        } else {
+-                            tracing::error!("Sent notification action");
+-                        }
+-                    });
+-                }
++                self.invoke(id, action);
+             }
++            Message::Choice(id, action) => self.invoke(id, action.to_string()),
+             Message::Surface(a) => {
+                 return cosmic::task::message(cosmic::Action::Surface(a));
+             }
+@@ -375,11 +391,39 @@ impl cosmic::Application for Notifications {
+     }
+ 
+     fn view(&self) -> Element<'_, Message> {
+-        self.core
+-            .applet
++        let applet = &self.core.applet;
++        let bell = applet
+             .icon_button(&self.icon_name)
+-            .on_press_down(Message::TogglePopup)
+-            .into()
++            .on_press_down(Message::TogglePopup);
++        if self.unread.is_empty() || self.config.do_not_disturb {
++            return bell.into();
++        }
++        // Givre: the dot of the bell has the colour of the theme, over the one of the drawing
++        let size = f32::from(applet.suggested_size(true).0);
++        let (width, height) = applet.suggested_window_size();
++        let dot = (size * 0.38).round();
++        let place = |all: std::num::NonZeroU32, at: f32| {
++            (all.get() as f32 - size) / 2. + size * at - dot / 2.
++        };
++        let dot =
++            container(space::horizontal())
++                .width(dot)
++                .height(dot)
++                .class(theme::Container::custom(|theme| container::Style {
++                    background: Some(Background::Color(theme.cosmic().accent_color().into())),
++                    border: Border {
++                        radius: 99.0.into(),
++                        ..Default::default()
++                    },
++                    ..Default::default()
++                }));
++        let place = container(dot).padding(Padding {
++            top: place(height, 0.28),
++            left: place(width, 0.78),
++            ..Padding::ZERO
++        });
++        let layers: [Element<'_, Message>; 2] = [bell.into(), place.into()];
++        widget::stack(layers).into()
+     }
+ 
+     fn view_window(&self, _id: window::Id) -> Element<'_, Message> {
+@@ -400,24 +444,24 @@ impl cosmic::Application for Notifications {
+             row![
+                 container(
+                     column![
+-                        text_icon("cosmic-applet-notification-symbolic", 40),
++                        text_icon("cosmic-applet-notification-symbolic", 32),
+                         text::body(no_notifications)
+                     ]
++                    .spacing(12)
+                     .align_x(Alignment::Center)
+                 )
+                 .center_x(Length::Fill)
+             ]
+-            .padding([8, 0])
+-            .spacing(12)
++            .padding([24, 16])
+         } else {
+             let mut notifs: Vec<Element<_>> = Vec::with_capacity(self.cards.len());
+             notifs.push(
+-                container(
++                row![
++                    text::heading(fl!("notifications")).width(Length::Fill),
+                     cosmic::widget::button::text(fl!("clear-all"))
+                         .on_press(Message::ClearAll(None)),
+-                )
+-                .width(Length::Fill)
+-                .align_x(Alignment::End)
++                ]
++                .align_y(Alignment::Center)
+                 .into(),
+             );
+             for c in self.cards.iter().rev() {
+@@ -460,12 +504,16 @@ impl cosmic::Application for Notifications {
+                                         text::body(n.summary.lines().next().unwrap_or_default())
+                                             .width(Length::Fill),
+                                         Element::from(
+-                                            rich_text(markup::html_to_spans(&n.body))
++                                            rich_text(body_spans(&n.body))
+                                                 .size(12.0)
++                                                .ellipsize(Ellipsize::End(
++                                                    EllipsizeHeightLimit::Lines(3)
++                                                ))
+                                                 .width(Length::Fill)
+                                         )
+                                     ]
+                                 )
++                                .push_maybe(choice_buttons(n))
+                                 .width(Length::Fill),
+                             ),
+                         )
+@@ -515,12 +563,15 @@ impl cosmic::Application for Notifications {
+             }
+ 
+             row!(
+-                scrollable(
+-                    Column::with_children(notifs)
+-                        .spacing(8)
+-                        .height(Length::Shrink),
++                container(
++                    scrollable(
++                        Column::with_children(notifs)
++                            .spacing(8)
++                            .height(Length::Shrink),
++                    )
++                    .height(Length::Shrink)
+                 )
+-                .height(Length::Shrink)
++                .max_height(LIST_HEIGHT)
+             )
+             .padding(menu_control_padding())
+         };
+@@ -542,6 +593,51 @@ impl cosmic::Application for Notifications {
+     }
+ }
+ 
++/// Givre: a longer list scrolls, the end of the window stays above the dock of a small screen
++const LIST_HEIGHT: f32 = 560.0;
++
++/// Givre: the choices that an application offers, as buttons, the same as on the cards that pop up (cosmic-notifications.patch).
++/// "default" is a click on the card itself.
++fn choice_buttons(notification: &Notification) -> Option<Element<'_, Message>> {
++    let list: Vec<_> = notification
++        .actions
++        .iter()
++        .filter(|(id, label)| !matches!(id, ActionId::Default) && !label.trim().is_empty())
++        .take(3)
++        .collect();
++    if list.is_empty() {
++        return None;
++    }
++    let short = list.len() == 2 && list.iter().all(|(_, label)| label.chars().count() <= 14);
++    let id = notification.id;
++    let buttons = list.into_iter().map(|(action, label)| {
++        button::custom(
++            container(text::body(label.as_str()))
++                .center_x(Length::Fill)
++                .padding([5, 8]),
++        )
++        .width(Length::Fill)
++        .on_press(Message::Choice(id, action.clone()))
++        .class(cosmic::theme::Button::Standard)
++        .into()
++    });
++    let buttons: Element<_> = if short {
++        widget::row(buttons).spacing(8).into()
++    } else {
++        widget::column(buttons).spacing(6).into()
++    };
++    Some(container(buttons).padding([10, 0, 0, 0]).into())
++}
++
++/// Givre: the text in the font of the theme, like the title above; the crate always takes "Open Sans"
++fn body_spans(body: &str) -> Vec<cosmic::iced::core::text::Span<'static>> {
++    let mut spans = markup::html_to_spans(body.trim_end());
++    for font in spans.iter_mut().filter_map(|span| span.font.as_mut()) {
++        font.family = cosmic::font::default().family;
++    }
++    spans
++}
++
+ fn text_icon(name: &str, size: u16) -> cosmic::widget::Icon {
+     icon::from_name(name).size(size).symbolic(true).icon()
+ }
+@@ -550,7 +646,9 @@ fn duration_ago_msg(notification: &Notification) -> String {
+     if let Some(d) = notification.duration_since() {
+         let min = d.as_secs() / 60;
+         let hrs = min / 60;
+-        if hrs > 0 {
++        if hrs >= 24 {
++            fl!("days-ago", HashMap::from([("duration", hrs / 24)]))
++        } else if hrs > 0 {
+             fl!("hours-ago", HashMap::from([("duration", hrs)]))
+         } else {
+             fl!("minutes-ago", HashMap::from([("duration", min)]))
+diff --git a/cosmic-applet-time/Cargo.toml b/cosmic-applet-time/Cargo.toml
+index 8750eae..0ebfd00 100644
+--- a/cosmic-applet-time/Cargo.toml
++++ b/cosmic-applet-time/Cargo.toml
+@@ -12,6 +12,7 @@ i18n-embed-fl.workspace = true
+ i18n-embed.workspace = true
+ libcosmic.workspace = true
+ rust-embed.workspace = true
++rustix = { workspace = true, features = ["time"] }
+ tokio.workspace = true
+ tracing-log.workspace = true
+ tracing-subscriber.workspace = true
+diff --git a/cosmic-applet-time/i18n/fr/cosmic_applet_time.ftl b/cosmic-applet-time/i18n/fr/cosmic_applet_time.ftl
+index 88f6a7e..92bfab0 100644
+--- a/cosmic-applet-time/i18n/fr/cosmic_applet_time.ftl
++++ b/cosmic-applet-time/i18n/fr/cosmic_applet_time.ftl
+@@ -1 +1 @@
+-datetime-settings = Paramètres date, heure et agenda...
++datetime-settings = Paramètres de la date et de l'heure…
+diff --git a/cosmic-applet-time/src/time.rs b/cosmic-applet-time/src/time.rs
+index 28106de..6058409 100644
+--- a/cosmic-applet-time/src/time.rs
++++ b/cosmic-applet-time/src/time.rs
+@@ -2,9 +2,15 @@
+ // SPDX-License-Identifier: GPL-3.0-only
+ 
+ use jiff::{
+-    ToSpan,
++    Timestamp, ToSpan,
+     civil::{Date, Weekday},
+ };
++use rustix::time::{
++    Itimerspec, TimerfdClockId, TimerfdFlags, TimerfdTimerFlags, Timespec, timerfd_create,
++    timerfd_settime,
++};
++use std::os::fd::OwnedFd;
++use tokio::io::{Interest, unix::AsyncFd};
+ 
+ /// Gets the first date that will be visible on the calendar
+ pub fn get_calendar_first(year: i16, month: i8, from_weekday: Weekday) -> Date {
+@@ -12,3 +18,88 @@ pub fn get_calendar_first(year: i16, month: i8, from_weekday: Weekday) -> Date {
+     let num_days = date.weekday().since(from_weekday);
+     date.checked_sub(num_days.days()).expect("valid date")
+ }
++
++/// Givre: how many weeks a month covers on the calendar that starts at `first`
++pub fn weeks_shown(first: Date, month: Date) -> i32 {
++    let before = (month.first_of_month() - first).get_days();
++    (before + i32::from(month.days_in_month()) + 6) / 7
++}
++
++/// Givre: a timer that follows the clock on the wall. It ends at the right moment without any wake-up before it, and at once
++/// after the sleep of the computer or when somebody sets the time.
++pub struct WallTimer(AsyncFd<OwnedFd>);
++
++impl WallTimer {
++    #[allow(deprecated)] // an OwnedFd always gives the same number, which is all that the new function asks for
++    pub fn new() -> std::io::Result<Self> {
++        let fd = timerfd_create(
++            TimerfdClockId::Realtime,
++            TimerfdFlags::NONBLOCK | TimerfdFlags::CLOEXEC,
++        )?;
++        AsyncFd::with_interest(fd, Interest::READABLE).map(Self)
++    }
++
++    /// Ends at the next multiple of `period` seconds
++    pub fn set_next(&self, period: i64) {
++        let zero = Timespec {
++            tv_sec: 0,
++            tv_nsec: 0,
++        };
++        let end = Itimerspec {
++            it_interval: zero,
++            it_value: Timespec {
++                tv_sec: next_multiple(Timestamp::now().as_second(), period),
++                tv_nsec: 0,
++            },
++        };
++        // it says "canceled" when the time was set just before, and is ready all the same
++        let _ = timerfd_settime(
++            &self.0,
++            TimerfdTimerFlags::ABSTIME | TimerfdTimerFlags::CANCEL_ON_SET,
++            &end,
++        );
++    }
++
++    pub async fn wait(&self) {
++        if let Ok(mut ready) = self.0.readable().await {
++            let _ = rustix::io::read(&self.0, &mut [0u8; 8]);
++            ready.clear_ready();
++        }
++    }
++}
++
++fn next_multiple(now: i64, period: i64) -> i64 {
++    now - now.rem_euclid(period) + period
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn the_next_minute_is_a_full_one() {
++        assert_eq!(next_multiple(1_800_000_000, 60), 1_800_000_060);
++        assert_eq!(next_multiple(1_800_000_059, 60), 1_800_000_060);
++        assert_eq!(next_multiple(1_800_000_059, 1), 1_800_000_060);
++    }
++
++    #[test]
++    fn no_empty_week() {
++        let weeks =
++            |y, m, from| weeks_shown(get_calendar_first(y, m, from), Date::constant(y, m, 9));
++        assert_eq!(weeks(2026, 12, Weekday::Monday), 5); // 30 November to 3 January
++        assert_eq!(weeks(2027, 2, Weekday::Monday), 4); // starts on a Monday, 28 days
++        assert_eq!(weeks(2026, 8, Weekday::Monday), 6); // starts on a Saturday, 31 days
++        assert_eq!(weeks(2026, 2, Weekday::Sunday), 4);
++    }
++
++    #[tokio::test]
++    async fn the_timer_ends_with_the_second() {
++        let timer = WallTimer::new().unwrap();
++        for _ in 0..2 {
++            timer.set_next(1);
++            timer.wait().await;
++            assert!(Timestamp::now().subsec_nanosecond() < 50_000_000);
++        }
++    }
++}
+diff --git a/cosmic-applet-time/src/window.rs b/cosmic-applet-time/src/window.rs
+index cb3c100..9c2db87 100644
+--- a/cosmic-applet-time/src/window.rs
++++ b/cosmic-applet-time/src/window.rs
+@@ -23,7 +23,7 @@ use cosmic::{
+ };
+ use cosmic_login1_zbus::manager::ManagerProxy;
+ use jiff::{
+-    Timestamp, ToSpan, Zoned,
++    ToSpan, Zoned,
+     civil::{Date, Weekday},
+     fmt::strtime,
+     tz::TimeZone,
+@@ -31,9 +31,13 @@ use jiff::{
+ use std::hash::Hash;
+ use std::sync::LazyLock;
+ use timedate1_zbus::TimeDateProxy;
+-use tokio::{sync::watch, time};
++use tokio::sync::watch;
+ 
+-use crate::{config::TimeAppletConfig, fl, time::get_calendar_first};
++use crate::{
++    config::TimeAppletConfig,
++    fl,
++    time::{get_calendar_first, weeks_shown},
++};
+ use cosmic::applet::token::subscription::{
+     TokenRequest, TokenUpdate, activation_token_subscription,
+ };
+@@ -160,7 +164,8 @@ impl Window {
+         }
+         calendar = calendar.insert_row();
+ 
+-        for i in 0..42 {
++        // Givre: only the weeks of this month, no empty line at the bottom
++        for i in 0..7 * weeks_shown(first_day, self.date_selected) {
+             if i > 0 && i % 7 == 0 {
+                 calendar = calendar.insert_row();
+             }
+@@ -269,7 +274,7 @@ impl Window {
+             });
+ 
+             if self.config.show_date_in_top_panel {
+-                if self.config.show_weekday {
++                let text = if self.config.show_weekday {
+                     let mut fs = fieldsets::MDET::medium();
+                     if !self.config.show_seconds {
+                         fs = fs.with_time_precision(TimePrecision::Minute);
+@@ -287,6 +292,11 @@ impl Window {
+                         .unwrap()
+                         .format(&datetime)
+                         .to_string()
++                };
++                // Givre: a space between the day and the hour, not a comma ("ven. 25 déc., 15:11")
++                match text.rsplit_once(", ") {
++                    Some((day, hour)) => format!("{day}  {hour}"),
++                    None => text,
+                 }
+             } else {
+                 let mut fs = fieldsets::T::medium();
+@@ -327,7 +337,7 @@ impl cosmic::Application for Window {
+         let today = now.date();
+ 
+         // Synch `show_seconds` from the config within the time subscription
+-        let (show_seconds_tx, _) = watch::channel(true);
++        let (show_seconds_tx, _) = watch::channel(false);
+ 
+         (
+             Self {
+@@ -361,7 +371,7 @@ impl cosmic::Application for Window {
+     }
+ 
+     fn subscription(&self) -> Subscription<Message> {
+-        fn time_subscription(mut show_seconds: watch::Receiver<bool>) -> Subscription<Message> {
++        fn time_subscription(show_seconds: watch::Receiver<bool>) -> Subscription<Message> {
+             struct Wrapper {
+                 inner: watch::Receiver<bool>,
+                 id: &'static str,
+@@ -379,52 +389,21 @@ impl cosmic::Application for Window {
+                 |Wrapper { inner, id }| {
+                     let mut show_seconds = inner.clone();
+                     stream::channel(1, move |mut output: mpsc::Sender<Message>| async move {
+-                        // Mark this receiver's state as changed so that it always receives an initial
+-                        // update during the loop below
+-                        // This allows us to avoid duplicating code from the loop
+-                        show_seconds.mark_changed();
+-                        let mut period = 1;
+-                        let mut timer = time::interval(time::Duration::from_secs(period));
+-                        timer.set_missed_tick_behavior(time::MissedTickBehavior::Skip);
+-
++                        // Givre: one wake-up at the start of each full minute (or second) of the clock on the wall
++                        let timer = match crate::time::WallTimer::new() {
++                            Ok(timer) => timer,
++                            Err(err) => {
++                                tracing::error!(?err, "No timer, the clock stays still");
++                                return std::future::pending().await;
++                            }
++                        };
+                         loop {
++                            let seconds = *show_seconds.borrow_and_update();
++                            timer.set_next(if seconds { 1 } else { 60 });
++                            let _ = output.send(Message::Tick).await;
+                             tokio::select! {
+-                                    _ = timer.tick() => {
+-                                        #[cfg(debug_assertions)]
+-                                        if let Err(err) = output.send(Message::Tick).await {
+-                                            tracing::error!(?err, "Failed sending tick request to applet");
+-                                        }
+-                                        #[cfg(not(debug_assertions))]
+-                                        let _ = output.send(Message::Tick).await;
+-
+-                                        // Calculate a delta if we're ticking per minute to keep ticks stable
+-                                        // Based on i3status-rust
+-                                        let current = Timestamp::now().as_second() as u64 % period;
+-                                        if current != 0 {
+-                                            timer.reset_after(time::Duration::from_secs(period - current));
+-                                        }
+-                                    },
+-                                // Update timer if the user toggles show_seconds
+-                                Ok(()) = show_seconds.changed() => {
+-                                    let seconds = *show_seconds.borrow_and_update();
+-                                    if seconds {
+-                                        period = 1;
+-                                        // Subsecond precision isn't needed; skip calculating offset
+-                                        let period = time::Duration::from_secs(period);
+-                                        let start = time::Instant::now() + period;
+-                                        timer = time::interval_at(start, period);
+-                                    } else {
+-                                        period = 60;
+-                                        let delta = time::Duration::from_secs(period - Timestamp::now().as_second() as u64 % period);
+-                                        let now = time::Instant::now();
+-                                        // Start ticking from the next minute to update the time properly
+-                                        let start = now + delta;
+-                                        let period = time::Duration::from_secs(period);
+-                                        timer = time::interval_at(start, period);
+-
+-                                        timer.set_missed_tick_behavior(time::MissedTickBehavior::Skip);
+-                                    }
+-                                }
++                                () = timer.wait() => {}
++                                Ok(()) = show_seconds.changed() => {}
+                             }
+                         }
+                     })
+@@ -561,6 +540,14 @@ impl cosmic::Application for Window {
+                     || Zoned::now(),
+                     |tz| Zoned::now().with_time_zone(tz.clone()),
+                 );
++                // Givre: the calendar follows when it is open at midnight
++                let today = self.now.date();
++                if self.date_today != today {
++                    if self.date_selected == self.date_today {
++                        self.date_selected = today;
++                    }
++                    self.date_today = today;
++                }
+                 Task::none()
+             }
+             Message::Rectangle(u) => {
+@@ -717,14 +704,14 @@ impl cosmic::Application for Window {
+         let prefs = DateTimeFormatterPreferences::from(self.locale.clone());
+ 
+         let date = text(
+-            DateTimeFormatter::try_new(prefs, fieldsets::YMD::long())
++            DateTimeFormatter::try_new(prefs, fieldsets::YM::long())
+                 .unwrap()
+                 .format(&datetime)
+                 .to_string(),
+         )
+         .size(18);
+         let day_of_week = text::body(
+-            DateTimeFormatter::try_new(prefs, fieldsets::E::long())
++            DateTimeFormatter::try_new(prefs, fieldsets::MDE::long())
+                 .unwrap()
+                 .format(&datetime)
+                 .to_string(),
+@@ -769,9 +756,10 @@ impl cosmic::Application for Window {
+ }
+ 
+ fn date_button(day: i8, is_month: bool, is_day: bool, is_today: bool) -> Button<'static, Message> {
+-    let style = if is_day {
++    // Givre: the colour is for today, also when another day is chosen
++    let style = if is_today {
+         button::ButtonClass::Suggested
+-    } else if is_today {
++    } else if is_day {
+         button::ButtonClass::Standard
+     } else {
+         button::ButtonClass::Text
+diff --git a/givre-applets/Cargo.toml b/givre-applets/Cargo.toml
+new file mode 100644
+index 0000000..0bcb125
+--- /dev/null
++++ b/givre-applets/Cargo.toml
+@@ -0,0 +1,14 @@
++[package]
++name = "givre-applets"
++version = "1.12.0"
++edition = "2024"
++license = "GPL-3.0-only"
++description = "The three applets that Givre changes, in one program; cosmic-applets keeps the others"
++
++[dependencies]
++cosmic-applet-audio = { path = "../cosmic-applet-audio" }
++cosmic-applet-notifications = { path = "../cosmic-applet-notifications" }
++cosmic-applet-time = { path = "../cosmic-applet-time" }
++libcosmic.workspace = true
++tracing-log.workspace = true
++tracing-subscriber.workspace = true
+diff --git a/givre-applets/src/main.rs b/givre-applets/src/main.rs
+new file mode 100644
+index 0000000..c7983fd
+--- /dev/null
++++ b/givre-applets/src/main.rs
+@@ -0,0 +1,28 @@
++// SPDX-License-Identifier: GPL-3.0-only
++//! Like cosmic-applets: the name under which it is started says which applet it is.
++
++use std::os::unix::process::CommandExt;
++
++fn main() -> cosmic::iced::Result {
++    let mut args = std::env::args();
++    let Some(applet) = args.next() else {
++        return Ok(());
++    };
++    let run = match applet.rsplit('/').next().unwrap_or_default() {
++        "cosmic-applet-audio" => cosmic_applet_audio::run,
++        "cosmic-applet-notifications" => cosmic_applet_notifications::run,
++        "cosmic-applet-time" => cosmic_applet_time::run,
++        // every other applet is the one of COSMIC
++        _ => {
++            let err = std::process::Command::new("/usr/bin/cosmic-applets")
++                .arg0(&applet)
++                .args(args)
++                .exec();
++            eprintln!("{applet}: {err}");
++            std::process::exit(1);
++        }
++    };
++    tracing_subscriber::fmt().with_env_filter("warn").init();
++    let _ = tracing_log::LogTracer::init();
++    run()
++}

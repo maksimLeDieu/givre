@@ -1,0 +1,18 @@
+[package]
+name = "givre-cherche"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-only"
+description = "Files, settings, actions and games in the search box of Givre (a plugin of pop-launcher)"
+
+[dependencies]
+libc = "0.2"
+memchr = "2"
+serde_json = "1"
+strsim = "0.11"
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+strip = true
