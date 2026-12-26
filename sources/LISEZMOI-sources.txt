@@ -86,5 +86,7 @@ iced-givre.patch, libcosmic-touches.patch and smithay-clipboard-givre.patch as F
 
 pop-launcher in Givre (MPL-2.0)
 
-/usr/lib/givre/pop-launcher is pop-launcher (https://github.com/pop-os/launcher, commit 4111617) with pop-launcher.patch: the list of the
-applications shows the sentence of each program without "System - " in front. Only two plugins of the search box use it.
+/usr/lib/givre/pop-launcher is pop-launcher (https://github.com/pop-os/launcher, commit 4111617, the one of COSMIC 1.12.0) with pop-launcher.patch.
+Three plugins use it: the list of the applications shows the sentence of each program without "System - " in front, a window that is open comes
+with its program, and one word alone does not open an empty search on the web. The service uses it too, under the same rule as our cosmic-comp:
+typed fast, it searches the last letters and no longer the first ones, and Enter waits for that list.

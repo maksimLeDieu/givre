@@ -83,9 +83,11 @@ fn main() -> ExitCode {
     } else {
         Size::new(380., 560. + 20. * lignes(40) as f32)
     };
+    // Le gestionnaire de fenêtres ouvre une fenêtre aux deux tiers de l'écran au plus, sauf si elle dit
+    // qu'il lui en faut davantage : sans ce minimum, un écran de 800 lignes coupait le bas du clavier.
     let reglages = Settings::default()
         .size(taille)
-        .size_limits(Limits::NONE.min_width(320.).min_height(260.))
+        .size_limits(Limits::NONE.min_width(taille.width).min_height(taille.height))
         .resizable(None);
     let fermee = i32::from(!demande.info);
     if let Err(e) = cosmic::app::run::<Fenetre>(reglages, demande) {

@@ -24,7 +24,7 @@ Clé de signature : `AE85 31AE 9EE6 D7F1 E194 C820 1968 1EDC 8041 2F60`
 Givre est un logiciel libre, sous licence [GPL 3 ou suivante](LICENSE). Il contient aussi des programmes de COSMIC modifiés et des dessins d'autres projets : la liste est dans [LICENCES.md](LICENCES.md).
 
 - [`sources`](sources) : les changements faits aux programmes de COSMIC, et les applications Ondes, Quatuor, Téléphone et Thèmes. [LISEZMOI-sources.txt](sources/LISEZMOI-sources.txt) dit où prendre les programmes d'origine et comment tout refaire.
-- [`programmes`](programmes) : Centre Givre, l'assistant et les petites fenêtres (`centre`), les widgets (`widgets`), la recherche (`cherche`), « afficher le bureau » et le collage (`fenetres`).
+- [`programmes`](programmes) : Centre Givre, l'assistant, « Filmer l'écran », « Protéger mes fichiers » et les petites fenêtres (`centre`), les widgets (`widgets`), la recherche (`cherche`), « afficher le bureau » et le collage (`fenetres`).
 
 Les commandes et les réglages de Givre sont des textes : ils se lisent directement dans les fichiers de la branche `canal`.
 

@@ -99,12 +99,12 @@ pub fn jeu(reponse: &str) -> Option<Jeu> {
     })
 }
 
-/// Le film en cours : le numéro du programme qui filme, écrit par `givre-enregistre`.
+/// Le film en cours : le numéro de `givre-film`, qu'il écrit lui-même quand il commence à filmer.
 pub fn filme(dossier: &Path, proc: &Path) -> bool {
     let lis = |p: PathBuf| std::fs::read_to_string(p).unwrap_or_default();
     let numero = lis(dossier.join("givre-enregistre.pid"));
     match numero.trim().parse::<u32>() {
-        Ok(n) => lis(proc.join(n.to_string()).join("comm")).trim() == "gpu-screen-reco",
+        Ok(n) => lis(proc.join(n.to_string()).join("comm")).trim() == "givre-film",
         Err(_) => false,
     }
 }
@@ -230,7 +230,7 @@ mod tests {
         std::fs::create_dir_all(d.join("42")).unwrap();
         std::fs::write(d.join("42/comm"), "bash\n").unwrap();
         assert!(!filme(&d, &d), "son numéro sert à un autre");
-        std::fs::write(d.join("42/comm"), "gpu-screen-reco\n").unwrap();
+        std::fs::write(d.join("42/comm"), "givre-film\n").unwrap();
         assert!(filme(&d, &d));
         std::fs::remove_dir_all(d).unwrap();
     }

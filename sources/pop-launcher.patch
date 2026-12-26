@@ -131,3 +131,71 @@ index 3137be8..940a45e 100644
              if let Some(defs) = self.config.get(word) {
                  for (id, def) in defs.iter().enumerate() {
                      let (_, mut query) = query.split_at(word.len());
+diff --git a/service/src/lib.rs b/service/src/lib.rs
+index 73a36d8..2e99b66 100644
+--- a/service/src/lib.rs
++++ b/service/src/lib.rs
+@@ -141,6 +141,7 @@ pub async fn main() {
+ }
+ 
+ pub struct Service<O> {
++    activate_first: bool,
+     active_search: Vec<(PluginKey, PluginSearchResult)>,
+     associated_list: HashMap<Indice, Indice>,
+     awaiting_results: HashSet<PluginKey>,
+@@ -156,6 +157,7 @@ pub struct Service<O> {
+ impl<O: futures::Sink<Response> + Unpin> Service<O> {
+     pub fn new(output: O, recent: RecentUseStorage) -> Self {
+         Self {
++            activate_first: false,
+             active_search: Vec::new(),
+             associated_list: HashMap::new(),
+             awaiting_results: HashSet::new(),
+@@ -219,7 +221,10 @@ impl<O: futures::Sink<Response> + Unpin> Service<O> {
+             match event {
+                 Event::Request(request) => {
+                     match request {
+-                        Request::Search(query) => self.search(query).await,
++                        Request::Search(query) => {
++                            self.activate_first = false;
++                            self.search(query).await;
++                        }
+                         Request::Interrupt => self.interrupt().await,
+                         Request::Activate(id) => self.activate(id).await,
+                         Request::ActivateContext { id, context } => {
+@@ -336,6 +341,12 @@ impl<O: futures::Sink<Response> + Unpin> Service<O> {
+     }
+ 
+     async fn activate(&mut self, id: Indice) {
++        // Givre: Enter came before the results. The list on the screen is the one of an older query, and the new one is not sorted yet: wait for its first line
++        if !self.awaiting_results.is_empty() {
++            self.activate_first = id == 0;
++            return;
++        }
++
+         let mut ex = None;
+         if let Some((plugin, meta)) = self.search_result(id as usize) {
+             ex = meta.cache_identifier();
+@@ -423,6 +434,10 @@ impl<O: futures::Sink<Response> + Unpin> Service<O> {
+         let search_list = self.sort();
+ 
+         self.respond(Response::Update(search_list)).await;
++
++        if std::mem::take(&mut self.activate_first) {
++            self.activate(0).await;
++        }
+     }
+ 
+     async fn interrupt(&mut self) {
+@@ -452,9 +467,10 @@ impl<O: futures::Sink<Response> + Unpin> Service<O> {
+             if !self.search_scheduled {
+                 self.interrupt().await;
+                 self.search_scheduled = true;
+-                self.last_query = query;
+             }
+ 
++            // Givre: only the first query was kept while the plugins worked. Typed fast, "prot" went on showing, and opening, the results of "pr"
++            self.last_query = query;
+             return;
+         }
+ 

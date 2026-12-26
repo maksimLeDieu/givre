@@ -13,6 +13,7 @@ The sources that go with the programs are in `/usr/share/givre/sources`.
 | cosmic-comp, cosmic-files, cosmic-notifications, cosmic-panel, cosmic-applets, cosmic-edit, cosmic-term (System76, https://github.com/pop-os) | GPL-3.0-only | the `.patch` files in `/usr/share/givre/sources` |
 | the power menu, made from an applet of cosmic-applets; the themes, with code of cosmic-settings | GPL-3.0-only | `givre-arret.tgz` and `themes.tgz` in the same folder |
 | pop-launcher (System76) | MPL-2.0 | `pop-launcher.patch` |
+| the installer Calamares, only in the image for a USB stick | GPL-3.0-or-later | `mot-de-passe-disque.py`: a password for the disk has 8 signs at least |
 | libcosmic (System76) | MPL-2.0 | `libcosmic-givre.patch`, `libcosmic-touches.patch` |
 | iced (Héctor Ramón and the Iced contributors) and smithay-clipboard | MIT | `iced-givre.patch`, `iced-bureau.patch`, `smithay-clipboard-givre.patch` |
 

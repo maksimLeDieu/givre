@@ -1,7 +1,7 @@
 # Centre Givre
 
 L'état du PC et les logiciels, en un clic. Rust et libcosmic (version de COSMIC 1.12), rendu logiciel.
-L'application ne change rien elle-même : elle lit et lance la commande `givre`.
+L'application ne change rien elle-même : elle lit et lance la commande `givre` (voir `../CONTRAT.md`).
 
     cargo build --release                                  # binaire : target/release/centre-givre
     cargo test
@@ -30,3 +30,4 @@ Avant d'ouvrir la fenêtre, il demande au programme actif de copier sa sélectio
 Le texte est montré, puis envoyé seulement avec un bouton, une touche de 1 à 6 ou une question. Le moteur le reçoit à part (`selection`, `tache`, `vers`), n'a alors aucun outil, et ensuite tout geste de cette discussion demande un vrai oui, même avec « Agir sans me demander ».
 « Mettre à la place » copie la réponse, cache la fenêtre et lance `givre-colle`. Le bouton manque quand la réponse ou le texte est coupé, ou quand une autre sélection a pris la place.
 
+    python3 ../dev/test-selection.py    # le moteur, sur un écran d'essai (dev/banc.sh)
