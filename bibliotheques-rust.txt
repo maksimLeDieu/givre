@@ -233,6 +233,7 @@ crypto-common  0.2.2  MIT OR Apache-2.0  https://crates.io/crates/crypto-common/
 css-color  0.2.8  MIT OR Apache-2.0  https://crates.io/crates/css-color/0.2.8
 ctor  0.10.1  Apache-2.0 OR MIT  https://crates.io/crates/ctor/0.10.1
 ctutils  0.4.8  Apache-2.0 OR MIT  https://crates.io/crates/ctutils/0.4.8
+ctutils  0.4.9  Apache-2.0 OR MIT  https://crates.io/crates/ctutils/0.4.9
 cursor-icon  1.2.0  MIT OR Apache-2.0 OR Zlib  https://crates.io/crates/cursor-icon/1.2.0
 custom_debug  0.6.2  Apache-2.0 OR MIT  https://crates.io/crates/custom_debug/0.6.2
 custom_debug_derive  0.6.2  Apache-2.0 OR MIT  https://crates.io/crates/custom_debug_derive/0.6.2

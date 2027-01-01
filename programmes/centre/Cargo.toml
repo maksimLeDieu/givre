@@ -14,6 +14,13 @@ futures = "0.3"
 libc = "0.2"
 # La même que celle de libcosmic.
 zbus = "6.8"
+# Le trousseau : codes à six chiffres (RustCrypto), lecture du XML de KeePassXC.
+base64 = "0.22"
+hmac = "0.13"
+sha1 = "0.11"
+sha2 = "0.11"
+roxmltree = "0.21"
+url = "2"
 # Les mêmes que celles de libcosmic : givre-film demande lui-même les images de l'écran.
 wayland-client = "0.31"
 wayland-protocols = { version = "0.32", features = ["client", "staging"] }

@@ -31,3 +31,11 @@ Le texte est montré, puis envoyé seulement avec un bouton, une touche de 1 à 
 « Mettre à la place » copie la réponse, cache la fenêtre et lance `givre-colle`. Le bouton manque quand la réponse ou le texte est coupé, ou quand une autre sélection a pris la place.
 
     python3 ../dev/test-selection.py    # le moteur, sur un écran d'essai (dev/banc.sh)
+
+## Trousseau
+
+`src/bin/givre-trousseau/` est le gestionnaire de mots de passe. Il ne chiffre rien lui-même : `keepassxc-cli` écrit un fichier KeePass ordinaire, que KeePassXC ouvre aussi avec le code de secours.
+Une petite serrure à part garde ce code derrière le mot de passe de la session (vérifié par PAM), et derrière une clé USB quand on en prépare une (`cle.rs`).
+`modele.kdbx` et `modele-cle.kdbx` sont des coffres vides, sans secret : ils donnent leurs réglages aux vrais. `mots.txt` sert à fabriquer les phrases.
+`src/bin/givre-trousseau-relais.rs` relie l'extension officielle KeePassXC-Browser à la fenêtre ouverte. Rien ne reste en mémoire quand le trousseau est fermé.
+Les fichiers du système (service, règle udev, PAM, politique de Firefox) sont dans `trousseau.tgz`, avec les sources du paquet.
